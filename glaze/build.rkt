@@ -207,7 +207,14 @@
       [(windows) (string-append app-name ".exe")]
       [(macosx) app-name] ; --gui produces a .app bundle named app-name
       [else app-name]))
-  (define out-exe-path (build-path project-dir out-exe-name))
+  ;; The standalone exe that `raco distribute` consumes is staged in its own
+  ;; directory, never directly in the project: a project commonly carries a
+  ;; package directory named after the app in lowercase (`troupe/`), and on a
+  ;; case-insensitive filesystem (macOS, Windows) `<project>/Troupe` then names
+  ;; that directory, so `raco exe -o` fails to replace it.
+  (define staging-dir (build-path project-dir ".glaze-build"))
+  (make-directory* staging-dir)
+  (define out-exe-path (build-path staging-dir out-exe-name))
 
   (define exe-args
     ;; --gui is Windows-only (console-less exe). On macOS --gui would make
@@ -233,8 +240,13 @@
                        (list "++lib" (symbol->string mod))))
             (list "-o" (path->string out-exe-path) (path->string gen-entry))))
 
+  (define (delete-the-staging-dir!)
+    (with-handlers ([exn:fail:filesystem? (lambda (e) (void))])
+      (delete-directory/files staging-dir)))
+
   (unless (apply system* (find-racket-bin) exe-args)
     (delete-the-generated-entry gen-entry)
+    (delete-the-staging-dir!)
     (error 'build-app "raco exe failed"))
 
   ;; raco exe emits a read-only launcher; `raco distribute` needs to rewrite
@@ -250,6 +262,7 @@
   (define dist-args (list "distribute" (path->string out-dir-path) (path->string out-exe-path)))
   (unless (apply system* (find-racket-bin) dist-args)
     (delete-the-generated-entry gen-entry)
+    (delete-the-staging-dir!)
     (error 'build-app "raco distribute failed"))
 
   ;; Clean up the generated entry and the standalone exe copy (distribute has
@@ -257,6 +270,7 @@
   (delete-the-generated-entry gen-entry)
   (when (file-exists? out-exe-path)
     (delete-file out-exe-path))
+  (delete-the-staging-dir!)
 
   ;; macOS: `raco distribute` of a bare exe yields a flat bin/+lib/ layout
   ;; (exact shape varies across Racket versions) — assemble the canonical
