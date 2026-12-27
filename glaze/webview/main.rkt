@@ -337,11 +337,12 @@
 ;; CI runner) is retried briefly before the capture is reported as failed.
 (define (webview-capture! wv [dest #f])
   (let loop ([attempt 0])
-    (define shot (and (not (webview-closed? wv))
-                      ((ref 'capture!) (webview-handle wv) dest)))
+    (define shot (and (not (webview-closed? wv)) ((ref 'capture!) (webview-handle wv) dest)))
     (if (or shot (webview-closed? wv) (>= attempt 8))
         shot
-        (begin (sleep 0.25) (loop (add1 attempt))))))
+        (begin
+          (sleep 0.25)
+          (loop (add1 attempt))))))
 
 ;; ---- window controls ----
 (define (webview-appearance wv)
