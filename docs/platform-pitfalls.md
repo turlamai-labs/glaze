@@ -134,6 +134,12 @@ crash: `--version`, `--doctor` and the GUI must come up and report it.
   (gPTP Studio v1.0.0 shipped a deb without them).
 - Windows GUI builds use `raco exe --gui`, so the user may never see
   stderr; that is why the startup error dialog exists.
+- Windows: `raco exe --ico` keeps only 16/32/48/64/128/256 px images and
+  drops 20/24/28 px, the sizes the shell asks for at 125%/150%/175%
+  scaling; it then upscales the 16 px image and the title-bar icon shows
+  as a smear. `build-app` rewrites the exe's icon group with every image
+  the `.ico` carries (`glaze/private/windows-icon.rkt`), so project icon
+  recipes should generate 16/20/24/28/32/48/64/128/256.
 - macOS: `build-app` assembles the `.app`; sign nested frameworks and
   dylibs first and the bundle last, not one `--deep` pass; do not enable
   hardened-runtime library validation under the ad-hoc identity `-`;

@@ -29,6 +29,7 @@
          "private/macos-bundle.rkt"
          "private/windows-installer.rkt"
          (only-in "private/windows-installer-metadata.rkt" check-upgrade-code)
+         (only-in "private/windows-icon.rkt" embed-windows-icon!)
          "private/win32-arch.rkt")
 
 (provide build-app
@@ -255,6 +256,13 @@
   (file-or-directory-permissions out-exe-path
                                  (bitwise-ior (file-or-directory-permissions out-exe-path 'bits)
                                               user-write-bit))
+
+  ;; `raco exe --ico` keeps only 16/32/48/64/128/256 and drops the sizes
+  ;; Windows asks for at 125%/150%/175% scaling (20/24/28 px), so the title
+  ;; bar icon is upscaled from 16 px and smears. Rewrite the group with every
+  ;; image the .ico carries before distribute copies the exe into out-dir.
+  (when (and (eq? os 'windows) icon-path)
+    (embed-windows-icon! out-exe-path icon-path))
 
   ;; Distribute. On Windows --embed-dlls already yields a near-standalone exe,
   ;; but we still run distribute to collect any remaining runtime files and to
