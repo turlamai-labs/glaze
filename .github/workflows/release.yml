@@ -373,9 +373,9 @@ jobs:
   macos-dmg:
     name: Build macOS dmg
     needs: source
-    # Apple silicon only, on the organization's VM runner (hosted macOS
+    # Apple silicon only, on hosted Apple silicon (hosted macOS
     # minutes are exhausted). Its Racket is preinstalled; see setup-glaze.
-    runs-on: [self-hosted, macos-vmpal]
+    runs-on: macos-26
     timeout-minutes: 25
     env:
       APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
