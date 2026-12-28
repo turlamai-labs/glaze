@@ -15,7 +15,7 @@
 (define (crc32-bytes data)
   (bitwise-xor #xFFFFFFFF
                (for/fold ([c #xFFFFFFFF]) ([b (in-bytes data)])
-                 (bitwise-and #xFFFFFFFF
+                 (bitwise-xor (arithmetic-shift c -8)
                               (vector-ref crc32-table (bitwise-xor (bitwise-and c #xFF) b))))))
 
 (define (adler32-bytes data)
