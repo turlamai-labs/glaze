@@ -14,7 +14,8 @@
          racket/port
          racket/file
          ffi/unsafe
-         ffi/unsafe/atomic)
+         ffi/unsafe/atomic
+         ffi/unsafe/objc)
 
 ;; On headless Linux CI there is no session bus. Bootstrap a private one
 ;; before the first backend call so the MPRIS round-trip below is real bus
@@ -150,7 +151,32 @@
      (now-playing-set! (hash-set (canonical) 'playing #f))
      (check-equal? (hash-ref (now-playing-os-info) 'playing) #f)
      (now-playing-clear!)
-     (check-false (now-playing-os-info)))]
+     (check-false (now-playing-os-info)))
+   (test-case "macos command handler registers with a status-returning action (podlens#118)"
+     ;; macOS 26+ MediaPlayer aborts the process at addTarget:action: unless the
+     ;; action returns MPRemoteCommandHandlerStatus (or takes a completion
+     ;; handler). Registration itself is the regression check; the published
+     ;; signature must declare an integer return rather than void.
+     (define objc-get-class (dynamic-require 'ffi/unsafe/objc 'objc_lookUpClass))
+     (define objc-get-sel (dynamic-require 'ffi/unsafe/objc 'sel_registerName))
+     (check-not-exn
+      (lambda ()
+        (now-playing-set-command-handler! (lambda (cmd arg) 0))
+        (now-playing-set-command-handler! #f)))
+     (define target-class (objc-get-class "GlazeNowPlayingTarget"))
+     (check-not-false target-class)
+     (define sel (objc-get-sel "glazeCommand:"))
+     (define return-type
+       (with-handlers ([exn:fail? (lambda (e) #f)])
+         (tell #:type _string
+               (tell (tell (tell target-class alloc) init)
+                     methodSignatureForSelector: #:type _SEL sel)
+               methodReturnType)))
+     (unless (and return-type (regexp-match? #rx"^[iqQ]$" return-type))
+       (fprintf (current-error-port)
+                "[now-playing-diag] glazeCommand: return type ~s (expected an integer status)\n"
+                return-type))
+     (check-not-false (and return-type (regexp-match? #rx"^[iqQ]$" return-type))))]
   [(unix)
    ;; Watchdog: any unbounded wait below must surface as a fast failure with
    ;; the milestone prints flushed, not a silent CI hang.
