@@ -7,12 +7,14 @@ name: Desktop Architectures
 #
 # macOS is Apple silicon only (family decision, 2026-12-24): there is no
 # Intel macOS leg, and the arm64 Mac evidence comes from the macOS jobs of
-# the default CI on the organization's VM runner.
+# the default CI on hosted Apple silicon.
 
 on:
   push:
+    paths-ignore: ["README.md", "README.zh-CN.md", "docs/family.css", "docs/family.js", "docs/site-kit.version"]
     branches: [main]
   pull_request:
+    paths-ignore: ["README.md", "README.zh-CN.md", "docs/family.css", "docs/family.js", "docs/site-kit.version"]
     branches: [main]
   workflow_dispatch:
 
