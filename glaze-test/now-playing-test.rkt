@@ -159,19 +159,18 @@
      ;; signature must declare an integer return rather than void.
      (define objc-get-class (dynamic-require 'ffi/unsafe/objc 'objc_lookUpClass))
      (define objc-get-sel (dynamic-require 'ffi/unsafe/objc 'sel_registerName))
-     (check-not-exn
-      (lambda ()
-        (now-playing-set-command-handler! (lambda (cmd arg) 0))
-        (now-playing-set-command-handler! #f)))
+     (check-not-exn (lambda ()
+                      (now-playing-set-command-handler! (lambda (cmd arg) 0))
+                      (now-playing-set-command-handler! #f)))
      (define target-class (objc-get-class "GlazeNowPlayingTarget"))
      (check-not-false target-class)
      (define sel (objc-get-sel "glazeCommand:"))
      (define return-type
        (with-handlers ([exn:fail? (lambda (e) #f)])
-         (tell #:type _string
-               (tell (tell (tell target-class alloc) init)
-                     methodSignatureForSelector: #:type _SEL sel)
-               methodReturnType)))
+         (tell
+          #:type _string
+          (tell (tell (tell target-class alloc) init) methodSignatureForSelector: #:type _SEL sel)
+          methodReturnType)))
      (unless (and return-type (regexp-match? #rx"^[iqQ]$" return-type))
        (fprintf (current-error-port)
                 "[now-playing-diag] glazeCommand: return type ~s (expected an integer status)\n"
