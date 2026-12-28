@@ -33,9 +33,19 @@
   (define langs-box (box '()))
   (define EnumLangs
     (win-fun "EnumResourceLanguagesW"
-             (_fun _pointer _intptr _pointer (_fun _pointer _intptr _pointer _uint16 _pointer -> _bool) _pointer -> _bool)))
-  (EnumLangs hmodule type name-ptr
-             (λ (h t n lang l) (set-box! langs-box (cons lang (unbox langs-box))) #t)
+             (_fun _pointer
+                   _intptr
+                   _pointer
+                   (_fun _pointer _intptr _pointer _uint16 _pointer -> _bool)
+                   _pointer
+                   ->
+                   _bool)))
+  (EnumLangs hmodule
+             type
+             name-ptr
+             (λ (h t n lang l)
+               (set-box! langs-box (cons lang (unbox langs-box)))
+               #t)
              #f)
   (unbox langs-box))
 
@@ -43,10 +53,14 @@
 (define (resource-ids hmodule type)
   (define ids-box (box '()))
   (define EnumNames
-    (win-fun "EnumResourceNamesW"
-             (_fun _pointer _intptr (_fun _pointer _intptr _intptr _pointer -> _bool) _pointer -> _bool)))
-  (EnumNames hmodule type
-             (λ (h t n l) (set-box! ids-box (cons n (unbox ids-box))) #t)
+    (win-fun
+     "EnumResourceNamesW"
+     (_fun _pointer _intptr (_fun _pointer _intptr _intptr _pointer -> _bool) _pointer -> _bool)))
+  (EnumNames hmodule
+             type
+             (λ (h t n l)
+               (set-box! ids-box (cons n (unbox ids-box)))
+               #t)
              #f)
   (unbox ids-box))
 
@@ -55,15 +69,17 @@
 (define (exe-icon-group exe-path)
   (define group-box (box #f))
   (define EnumNames
-    (win-fun "EnumResourceNamesW"
-             (_fun _pointer _intptr (_fun _pointer _intptr _intptr _pointer -> _bool) _pointer -> _bool)))
+    (win-fun
+     "EnumResourceNamesW"
+     (_fun _pointer _intptr (_fun _pointer _intptr _intptr _pointer -> _bool) _pointer -> _bool)))
   (define FindResourceExW
     (win-fun "FindResourceExW" (_fun _pointer _intptr _intptr _uint16 -> _pointer)))
   (define LoadResource (win-fun "LoadResource" (_fun _pointer _pointer -> _pointer)))
   (define SizeofResource (win-fun "SizeofResource" (_fun _pointer _pointer -> _uint32)))
   (define LockResource (win-fun "LockResource" (_fun _pointer -> _pointer)))
   (define hmod (load-as-datafile exe-path))
-  (EnumNames hmod RT_GROUP_ICON
+  (EnumNames hmod
+             RT_GROUP_ICON
              (λ (h t name l)
                (define res (FindResourceExW hmod RT_GROUP_ICON name LANG-US))
                (when res
@@ -72,7 +88,8 @@
                  (define n (SizeofResource hmod res))
                  (define b (make-bytes n))
                  (memcpy b p n)
-                 (define (u16 i) (+ (bytes-ref b i) (arithmetic-shift (bytes-ref b (add1 i)) 8)))
+                 (define (u16 i)
+                   (+ (bytes-ref b i) (arithmetic-shift (bytes-ref b (add1 i)) 8)))
                  (define count (u16 4))
                  (set-box! group-box
                            (for/list ([i (in-range count)])
@@ -86,10 +103,13 @@
 
 ;; ICONDIR -> list of (size bytes), in file order.
 (define (ico-images b)
-  (define (u16 i) (+ (bytes-ref b i) (arithmetic-shift (bytes-ref b (add1 i)) 8)))
-  (define (u32 i) (+ (u16 i) (arithmetic-shift (u16 (+ i 2)) 16)))
+  (define (u16 i)
+    (+ (bytes-ref b i) (arithmetic-shift (bytes-ref b (add1 i)) 8)))
+  (define (u32 i)
+    (+ (u16 i) (arithmetic-shift (u16 (+ i 2)) 16)))
   (define count (u16 4))
-  (unless (= (u16 2) 1) (error 'embed-windows-icon! "not an icon file"))
+  (unless (= (u16 2) 1)
+    (error 'embed-windows-icon! "not an icon file"))
   (for/list ([n (in-range count)])
     (define e (+ 6 (* 16 n)))
     (define w (bytes-ref b e))
@@ -97,8 +117,10 @@
     (define offset (u32 (+ e 12)))
     (cons (if (zero? w) 256 w) (subbytes b offset (+ offset size)))))
 
-(define (u16 v) (bytes (bitwise-and v 255) (arithmetic-shift v -8)))
-(define (u32 v) (bytes-append (u16 (bitwise-and v #xffff)) (u16 (arithmetic-shift v -16))))
+(define (u16 v)
+  (bytes (bitwise-and v 255) (arithmetic-shift v -8)))
+(define (u32 v)
+  (bytes-append (u16 (bitwise-and v #xffff)) (u16 (arithmetic-shift v -16))))
 
 ;; GRPICONDIR + one GRPICONDIRENTRY per image, pointing at RT_ICON ids 1..n.
 (define (group-bytes images)
@@ -120,17 +142,24 @@
 
 ;; UTF-16LE, NUL-terminated (ASCII names only: the group name is ours).
 (define (wide-ptr s)
-  (->cptr (apply bytes-append (append (for/list ([c (in-string s)]) (bytes (char->integer c) 0)) (list (bytes 0 0))))))
+  (->cptr (apply bytes-append
+                 (append (for/list ([c (in-string s)])
+                           (bytes (char->integer c) 0))
+                         (list (bytes 0 0))))))
 
 (define (load-as-datafile path)
-  (define LoadLibraryExW (win-fun "LoadLibraryExW" (_fun _string/utf-16 _pointer _uint32 -> _pointer)))
+  (define LoadLibraryExW
+    (win-fun "LoadLibraryExW" (_fun _string/utf-16 _pointer _uint32 -> _pointer)))
   (define h (LoadLibraryExW (path->string path) #f 2)) ; LOAD_LIBRARY_AS_DATAFILE
-  (when (not h) (error 'embed-windows-icon! "cannot load ~a" path))
+  (when (not h)
+    (error 'embed-windows-icon! "cannot load ~a" path))
   h)
 
 (define (embed-windows-icon! exe-path ico-path)
-  (define BeginUpdateResourceW (win-fun "BeginUpdateResourceW" (_fun _string/utf-16 _bool -> _pointer)))
-  (define UpdateResourceW (win-fun "UpdateResourceW" (_fun _pointer _intptr _intptr _uint16 _pointer _uint32 -> _bool)))
+  (define BeginUpdateResourceW
+    (win-fun "BeginUpdateResourceW" (_fun _string/utf-16 _bool -> _pointer)))
+  (define UpdateResourceW
+    (win-fun "UpdateResourceW" (_fun _pointer _intptr _intptr _uint16 _pointer _uint32 -> _bool)))
   (define EndUpdateResourceW (win-fun "EndUpdateResourceW" (_fun _pointer _bool -> _bool)))
   (define FreeLibrary (win-fun "FreeLibrary" (_fun _pointer -> _bool)))
   (define images (ico-images (file->bytes ico-path)))
@@ -143,7 +172,8 @@
   (define stale-ids (resource-ids hmod RT_ICON))
   (FreeLibrary hmod)
   (define h (BeginUpdateResourceW (path->string exe-path) #f))
-  (unless h (error 'embed-windows-icon! "BeginUpdateResource failed for ~a" exe-path))
+  (unless h
+    (error 'embed-windows-icon! "BeginUpdateResource failed for ~a" exe-path))
   (define ok
     (for/and ([lang (in-list stale-langs)])
       (UpdateResourceW h RT_GROUP_ICON (cast group-ptr _pointer _intptr) lang #f 0)))
@@ -155,7 +185,12 @@
       (define data (cdr img))
       (UpdateResourceW h RT_ICON (add1 i) LANG-US (->cptr data) (bytes-length data))))
   (define written-group
-    (UpdateResourceW h RT_GROUP_ICON (cast group-ptr _pointer _intptr) LANG-US (->cptr group) (bytes-length group)))
+    (UpdateResourceW h
+                     RT_GROUP_ICON
+                     (cast group-ptr _pointer _intptr)
+                     LANG-US
+                     (->cptr group)
+                     (bytes-length group)))
   (define ok* (and ok ok-icons written written-group))
   (define done (EndUpdateResourceW h (not ok*)))
   (unless (and ok* done)

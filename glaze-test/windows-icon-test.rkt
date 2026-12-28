@@ -25,17 +25,25 @@
 
 ;; A minimal ICONDIR with the given sizes, PNG payloads.
 (define (ico-bytes sizes)
-  (define (u16 v) (bytes (bitwise-and v 255) (arithmetic-shift v -8)))
-  (define (u32 v) (bytes-append (u16 (bitwise-and v #xffff)) (u16 (arithmetic-shift v -16))))
+  (define (u16 v)
+    (bytes (bitwise-and v 255) (arithmetic-shift v -8)))
+  (define (u32 v)
+    (bytes-append (u16 (bitwise-and v #xffff)) (u16 (arithmetic-shift v -16))))
   (define images (map png-bytes sizes))
   (define header (bytes-append (u16 0) (u16 1) (u16 (length images))))
   (define entries
-    (let loop ([images images] [sizes sizes] [offset (+ 6 (* 16 (length images)))])
+    (let loop ([images images]
+               [sizes sizes]
+               [offset (+ 6 (* 16 (length images)))])
       (if (null? images)
           '()
-          (let ([image (car images)] [size (car sizes)])
-            (cons (bytes-append (bytes size size 0 0) (u16 1) (u16 32)
-                                (u32 (bytes-length image)) (u32 offset))
+          (let ([image (car images)]
+                [size (car sizes)])
+            (cons (bytes-append (bytes size size 0 0)
+                                (u16 1)
+                                (u16 32)
+                                (u32 (bytes-length image))
+                                (u32 offset))
                   (loop (cdr images) (cdr sizes) (+ offset (bytes-length image))))))))
   (apply bytes-append header (append entries images)))
 
