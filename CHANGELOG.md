@@ -26,6 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Windows: `raco glaze build --icon` now writes every image the `.ico` carries
+  into the executable's icon group. `raco exe --ico` keeps only
+  16/32/48/64/128/256 px and drops the 20/24/28 px images Windows asks for at
+  125%/150%/175% display scaling, so the title-bar icon was upscaled from
+  16 px and showed as a smear. Apps that want crisp icons at every scale
+  generate their `.ico` with those intermediate sizes (troupe#23).
 - Linux: the WebView pump slept a fixed 5 ms between iterations, and a
   native-bridge round trip crossed it more than once, so every request from
   the page cost about 11 ms. While the bridge is active the pump now yields
