@@ -651,13 +651,20 @@
 ;; returns whatever window holds this thread's focus, not Chromium's.
 ;; Chromium's window procedure turns posted WM_KEYDOWN/WM_KEYUP into
 ;; renderer input like real keys, so the page sees the DOM keydown with
-;; the expected code, while raw-keys holds the browser action off.
+;; the expected code, while raw-keys holds the browser action off. The
+;; renderer only dispatches keys to a window it thinks is focused, and on
+;; an unattended session (CI runner) the real focus never lands, so the
+;; WM_SETFOCUS/WM_KILLFOCUS pair is posted around the keys too — a
+;; posted WM_SETFOCUS bypasses SetFocus's same-thread requirement and
+;; flips Chromium's own focus tracker.
 (define GetClassNameW
   (get-ffi-obj "GetClassNameW" user32 (_fun _pointer _pointer _int -> _int) (lambda () #f)))
 (define EnumChildWindows
   (get-ffi-obj "EnumChildWindows" user32 (_fun _pointer _fpointer _pointer -> _bool) (lambda () #f)))
 (define MapVirtualKeyW
   (get-ffi-obj "MapVirtualKeyW" user32 (_fun _uint _uint -> _uint) (lambda () #f)))
+(define WM_SETFOCUS #x0007)
+(define WM_KILLFOCUS #x0008)
 (define WM_KEYDOWN #x0100)
 (define WM_KEYUP #x0101)
 (define VK_CONTROL #x11)
@@ -803,13 +810,20 @@
     (define scan (or (and MapVirtualKeyW (MapVirtualKeyW vk 0)) 0))
     (define lp (+ 1 (arithmetic-shift scan 16)))
     (PostMessageW hwnd msg vk lp))
+  (define (post0 msg)
+    (PostMessageW hwnd msg 0 0))
   (define vk (win:virtual-key key))
+  ;; Fake the activation state around the keys: an unattended session
+  ;; never delivers real focus, and Chromium drops keys to a blurred
+  ;; window, so the WM_SETFOCUS/WM_KILLFOCUS pair rides along.
+  (post0 WM_SETFOCUS)
   (when ctrl?
     (post WM_KEYDOWN VK_CONTROL))
   (post WM_KEYDOWN vk)
   (post WM_KEYUP vk)
   (when ctrl?
-    (post WM_KEYUP VK_CONTROL)))
+    (post WM_KEYUP VK_CONTROL))
+  (post0 WM_KILLFOCUS))
 
 (define-cstruct _WNDCLASSEXW
                 ([cbSize _uint] [style _uint]
