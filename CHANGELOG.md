@@ -23,6 +23,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `raco glaze doctor --release` runs the in-repository release gate: every kit
   file present and wired, and the update trust root either fully unpinned
   (skip) or fully configured (pass); a partial trust root fails.
+- The generated `/glaze/api.js` now ships `glaze.ime`, IME composition plumbing
+  for apps that render their own editor (a canvas-drawn caret, no DOM text
+  control): `moveAnchor(x, y)` moves and focuses a hidden caret surrogate so
+  the engine's candidate window tracks the app's rendered caret, composition
+  events are captured (delegated, capture phase) and forwarded to the app's
+  own generated api entry (`forward(name)`; one typed invoke per event, a
+  `{phase, text, seq}` payload with `seq` increasing across the session),
+  and `onComposition(fn)` subscribes to the same stream in-page. Identical
+  on the HTTP and native transports — pure DOM, no extra script. The
+  webview e2e battery drives synthetic `CompositionEvent`s through the full
+  loop; real-IME candidate placement stays a manual acceptance item
+  (glaze#285).
 
 ### Fixed
 
