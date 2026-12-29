@@ -361,10 +361,11 @@
                             #:trusted-keys (updater-trusted-keys instance)
                             #:maximum-bytes (updater-maximum-manifest-bytes instance)))))
     (define config (updater-config-for instance key))
-    (define candidate (select-update config
-                                     manifest
-                                     #:install-kind (updater-install-kind instance)
-                                     #:component (updater-component instance)))
+    (define candidate
+      (select-update config
+                     manifest
+                     #:install-kind (updater-install-kind instance)
+                     #:component (updater-component instance)))
     (define result
       (if candidate
           (available-result instance candidate)

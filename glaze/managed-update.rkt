@@ -13,14 +13,14 @@
          "managed-update/managed-updater.rkt")
 
 (provide (except-out (all-from-out "managed-update/crypto.rkt"
-                                  "managed-update/identity.rkt"
-                                  "managed-update/manifest.rkt"
-                                  "managed-update/platform-adapter.rkt"
-                                  "managed-update/updater.rkt"
-                                  "managed-update/version.rkt"
-                                  "managed-update/managed-updater.rkt")
-                    select-update
-                    download-update
-                    fetch-update-manifest
-                    make-install-plan
-                    execute-install-plan!))
+                                   "managed-update/identity.rkt"
+                                   "managed-update/manifest.rkt"
+                                   "managed-update/platform-adapter.rkt"
+                                   "managed-update/updater.rkt"
+                                   "managed-update/version.rkt"
+                                   "managed-update/managed-updater.rkt")
+                     select-update
+                     download-update
+                     fetch-update-manifest
+                     make-install-plan
+                     execute-install-plan!))

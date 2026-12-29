@@ -12,8 +12,11 @@
          ;; artifact verification live in glaze/update; this module only owns
          ;; the managed lifecycle around them.
          (except-in "../update.rkt"
-                     select-update download-update fetch-update-manifest
-                     make-install-plan execute-install-plan!)
+                    select-update
+                    download-update
+                    fetch-update-manifest
+                    make-install-plan
+                    execute-install-plan!)
          "crypto.rkt"
          "manifest.rkt"
          "version.rkt")

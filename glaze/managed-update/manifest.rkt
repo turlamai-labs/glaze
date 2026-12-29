@@ -31,7 +31,8 @@
            rollback_allowed
            rollout
            artifacts))
-(define artifact-fields '(platform architecture url sha256 size installer arguments signature component))
+(define artifact-fields
+  '(platform architecture url sha256 size installer arguments signature component))
 ;; Components discriminate multiple installables per (platform, architecture,
 ;; installer): a product may ship an app and a CLI built from one release.
 ;; Legacy manifests carry no component; those entries are the plain artifact.
