@@ -64,12 +64,15 @@ Glaze ships both `win-x64` and `win-arm64` `WebView2Loader.dll` and selects by
 the process architecture; the x64 build also runs under emulation on ARM64
 hosts. macOS is Apple silicon only.
 
-Glaze's own macOS CI jobs run on the organization's self-hosted Apple-silicon
-VM runner (`runs-on: [self-hosted, macos-vmpal]`, one job at a time, never
-for fork pull requests). That runner has Racket preinstalled under
-`~/tools/racket-<version>` and cannot reach `download.racket-lang.org`, so the
-`setup-glaze` action selects the preinstalled version instead of installing
-Racket.
+Glaze's own macOS CI jobs run on GitHub's hosted Apple-silicon runners
+(`runs-on: macos-26`), never on a personal machine. Hosted arm64 macOS capacity
+is scarce: a job that is never acquired is cancelled with
+`The job was not acquired by Runner of type hosted`; that is a capacity
+cancellation, not a test failure, and the fix is to re-run the failed jobs
+(`gh run rerun <id> --failed`), not to change the workflow. The `setup-glaze`
+action installs Racket with `setup-racket` on hosted runners; its
+preinstalled-Racket branch only applies to self-hosted runners that a private
+product may choose to use.
 
 Set `GLAZE_NO_STARTUP_DIALOG=1` in unattended jobs so a failed WebView startup
 reports an error instead of waiting on an OS dialog. The dialog is for
