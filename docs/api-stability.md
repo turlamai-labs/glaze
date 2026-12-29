@@ -449,3 +449,37 @@ GTK preference would affect unrelated windows. Neither Windows WebView2
 content synchronization nor Linux per-window overrides are implemented.
 Unsupported explicit startup requests fail; runtime requests return #f.
 Applications should use CSS color-scheme for their own content styling.
+
+### Raw keys
+
+`open-window` and `open-webview` accept `#:raw-keys? #f` (default). When
+on, the window turns the browser accelerator surface off so an editor
+that renders its own caret gets every keystroke: injected F5, Ctrl+R,
+Ctrl+F, Ctrl+P and Ctrl+Shift+I reach the page as DOM keydown and no
+browser action runs. The exact per-platform list:
+
+- WebView2: `AreBrowserAcceleratorKeysEnabled`,
+  `AreDevToolsEnabled` (F12 / Ctrl+Shift+I open nothing),
+  `AreDefaultContextMenusEnabled`, `IsBuiltInErrorPageEnabled`,
+  `IsPasswordAutosaveEnabled`, `IsGeneralAutofillEnabled` — all set
+  false on `ICoreWebView2Settings4` before the first navigation;
+  runtimes without that interface degrade with a log line and keep the
+  behaviours.
+- macOS: a document-start user script suppresses the default context
+  menu (capture-phase `preventDefault` on the DOM `contextmenu`
+  event); a bare WKWebView has no built-in reload/find/print
+  accelerators, and Option stays a modifier — Option+a arrives as
+  `code=KeyA` with `altKey=true`.
+- WebKitGTK: the same user script suppresses the default context menu;
+  a bare WebKitGTK has no built-in find bar, print dialog or reload
+  binding.
+
+The flag removes browser chrome behaviours only; the page's DOM and the
+bridge are unchanged. Devtools remain under `#:devtools?` (default off).
+The webview e2e battery proves the keydown path on every platform with
+platform-native synthetic input (CGEvent pid-directed on macOS,
+PostMessage to the focused WebView2 child on Windows, XTest under Xvfb
+on Linux — GDK needs its X11 backend there: an acceptance host that
+also runs a Wayland compositor must set `GDK_BACKEND=x11`, since GDK3
+otherwise connects to the compositor's default socket and the window
+never reaches the Xvfb display).

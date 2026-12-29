@@ -23,6 +23,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `raco glaze doctor --release` runs the in-repository release gate: every kit
   file present and wired, and the update trust root either fully unpinned
   (skip) or fully configured (pass); a partial trust root fails.
+- `open-window` and `open-webview` accept `#:raw-keys? #f` (default): when
+  on, the window turns the browser accelerator surface off so an editor
+  that renders its own caret gets every keystroke — F5, Ctrl+R, Ctrl+F,
+  Ctrl+P and Ctrl+Shift+I reach the page as DOM keydown with the physical
+  `event.code` and no browser action runs. Per platform: WebView2 sets
+  `AreBrowserAcceleratorKeysEnabled`, `AreDevToolsEnabled`,
+  `AreDefaultContextMenusEnabled`, `IsBuiltInErrorPageEnabled`,
+  `IsPasswordAutosaveEnabled` and `IsGeneralAutofillEnabled` false on
+  `ICoreWebView2Settings4` before the first navigation (older runtimes
+  degrade with a log line); macOS and WebKitGTK suppress the default
+  context menu with a document-start user script, and on macOS Option
+  stays a modifier — Option+a arrives as `code=KeyA` with `altKey=true`.
+  The webview e2e battery proves the keydown path on all three WebViews
+  with platform-native synthetic input (CGEvent pid-directed on macOS,
+  PostMessage to the focused WebView2 child on Windows, XTest under
+  Xvfb on Linux) (glaze#284).
 
 ### Fixed
 
