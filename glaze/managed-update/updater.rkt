@@ -8,6 +8,12 @@
          racket/path
          racket/port
          racket/string
+         ;; The shared artifact, candidate, plan and config structs and the
+         ;; artifact verification live in glaze/update; this module only owns
+         ;; the managed lifecycle around them.
+         (except-in "../update.rkt"
+                     select-update download-update fetch-update-manifest
+                     make-install-plan execute-install-plan!)
          "crypto.rkt"
          "manifest.rkt"
          "version.rkt")
@@ -23,21 +29,6 @@
          make-install-plan
          execute-install-plan!
          recover-install-plan!)
-
-(struct updater-config
-        (application-id current-version
-                        channel
-                        platform
-                        architecture
-                        public-key
-                        expected-key-id
-                        rollout-bucket
-                        maximum-download-bytes
-                        component)
-  #:transparent)
-
-(struct update-candidate (manifest artifact) #:transparent)
-(struct install-plan (candidate downloaded-path backup-path install restart rollback) #:transparent)
 
 (define install-journal-schema 1)
 (define install-journal-phases
@@ -413,7 +404,7 @@
         [(appimage) (eq? (update-artifact-installer artifact) 'appimage)]
         [(package-manager) (and (memq (update-artifact-installer artifact) '(deb rpm)) #t)])))
 
-(define (select-update config manifest #:install-kind [install-kind #f])
+(define (select-update config manifest #:install-kind [install-kind #f] #:component [component #f])
   (unless (or (not install-kind) (memq install-kind install-kinds))
     (raise-argument-error 'select-update
                           "(or/c #f 'portable 'targz 'msi 'appimage 'package-manager)"
@@ -427,7 +418,6 @@
      #f]
     [(>= (updater-config-rollout-bucket config) (update-manifest-rollout manifest)) #f]
     [else
-     (define component (updater-config-component config))
      (define artifact
        (for/first ([item (in-list (update-manifest-artifacts manifest))]
                    #:when
@@ -437,25 +427,6 @@
                         (artifact-matches-install-kind? item install-kind)))
          item))
      (and artifact (update-candidate manifest artifact))]))
-
-(define (verify-update-artifact! candidate path)
-  (define artifact (update-candidate-artifact candidate))
-  (unless (= (file-size path) (update-artifact-size artifact))
-    (raise-arguments-error 'verify-update-artifact!
-                           "download size does not match signed manifest"
-                           "expected"
-                           (update-artifact-size artifact)
-                           "actual"
-                           (file-size path)))
-  (define actual (string-downcase (sha256-file/hex path)))
-  (unless (string=? actual (update-artifact-sha256 artifact))
-    (raise-arguments-error 'verify-update-artifact!
-                           "download SHA-256 does not match signed manifest"
-                           "expected"
-                           (update-artifact-sha256 artifact)
-                           "actual"
-                           actual))
-  path)
 
 (define (download-update config
                          candidate

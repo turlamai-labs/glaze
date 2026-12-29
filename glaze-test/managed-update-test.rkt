@@ -13,6 +13,7 @@
                    100
                    'zip
                    '()
+                   #f
                    #f))
 (define manifest
   (update-manifest "dev.glaze.managed-test"
@@ -36,6 +37,7 @@
                    120
                    'zip
                    '()
+                   #f
                    'app))
 (define app-manifest
   (update-manifest "dev.glaze.managed-test"
@@ -111,6 +113,14 @@
                                     #:manifest-url "https://updates.example/update-stable.json"
                                     #:data-directory root
                                     #:rollout-bucket 17)))
+;; Generated kits build the controller from a glaze/update config.
+(let* ([config (updater-config "dev.glaze.managed-test" "1.0.0" 'stable 'linux 'x64
+                              'test-key "test-2026" 17 (* 512 1024 1024))]
+       [from-config (make-managed-updater config
+                                          "https://updates.example/update-stable.json"
+                                          root)])
+  (check-true (updater? from-config))
+  (check-equal? (hash-ref (updater-state from-config) 'phase) "idle"))
 (check-exn exn:fail:contract?
            (lambda ()
              (make-updater #:application-id "dev.glaze.managed-test"

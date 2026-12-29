@@ -18,6 +18,7 @@
 
 (provide updater?
          make-updater
+         make-managed-updater
          updater-state
          updater-candidate
          updater-check!
@@ -98,6 +99,22 @@
                       (update-artifact-platform artifact)
                       (update-artifact-architecture artifact)
                       (installer-extension (update-artifact-installer artifact)))))
+
+;; Positional entry used by generated kits: a glaze/update config carries the
+;; identity, channel, trust root and rollout policy; the feed URL and the
+;; download directory complete the controller.
+(define (make-managed-updater config manifest-url download-path)
+  (make-updater #:application-id (updater-config-application-id config)
+                #:current-version (updater-config-current-version config)
+                #:channel (updater-config-channel config)
+                #:platform (updater-config-platform config)
+                #:architecture (updater-config-architecture config)
+                #:public-key (updater-config-public-key config)
+                #:key-id (updater-config-expected-key-id config)
+                #:rollout-bucket (updater-config-rollout-bucket config)
+                #:maximum-download-bytes (updater-config-maximum-download-bytes config)
+                #:manifest-url manifest-url
+                #:data-directory download-path))
 
 (define (initial-state current-version)
   (hasheq 'phase
@@ -282,8 +299,7 @@
                   key
                   (updater-key-id instance)
                   (updater-rollout-bucket instance)
-                  (updater-maximum-download-bytes instance)
-                  (updater-component instance)))
+                  (updater-maximum-download-bytes instance)))
 
 (define (available-result instance candidate)
   (define manifest (update-candidate-manifest candidate))
@@ -345,7 +361,10 @@
                             #:trusted-keys (updater-trusted-keys instance)
                             #:maximum-bytes (updater-maximum-manifest-bytes instance)))))
     (define config (updater-config-for instance key))
-    (define candidate (select-update config manifest #:install-kind (updater-install-kind instance)))
+    (define candidate (select-update config
+                                     manifest
+                                     #:install-kind (updater-install-kind instance)
+                                     #:component (updater-component instance)))
     (define result
       (if candidate
           (available-result instance candidate)

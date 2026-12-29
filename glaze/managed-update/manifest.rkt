@@ -5,6 +5,7 @@
          racket/match
          racket/port
          racket/string
+         "../update.rkt"
          "crypto.rkt"
          "version.rkt")
 
@@ -19,21 +20,6 @@
 
 (define manifest-schema-version 1)
 
-(struct update-artifact (platform architecture url sha256 size installer arguments component)
-  #:transparent)
-
-(struct update-manifest
-        (application-id version
-                        build
-                        channel
-                        published-at
-                        minimum-version
-                        previous-version
-                        rollback-allowed?
-                        rollout
-                        artifacts)
-  #:transparent)
-
 (define manifest-fields
   '(schema application_id
            version
@@ -45,7 +31,7 @@
            rollback_allowed
            rollout
            artifacts))
-(define artifact-fields '(platform architecture url sha256 size installer arguments component))
+(define artifact-fields '(platform architecture url sha256 size installer arguments signature component))
 ;; Components discriminate multiple installables per (platform, architecture,
 ;; installer): a product may ship an app and a CLI built from one release.
 ;; Legacy manifests carry no component; those entries are the plain artifact.
@@ -103,7 +89,9 @@
             'installer
             (symbol->string (update-artifact-installer artifact))
             'arguments
-            (update-artifact-arguments artifact)))
+            (update-artifact-arguments artifact)
+            'signature
+            (or (update-artifact-signature artifact) 'null)))
   (if (update-artifact-component artifact)
       (hash-set base 'component (symbol->string (update-artifact-component artifact)))
       base))
@@ -161,6 +149,12 @@
                                 "supported"
                                 artifact-components))
        symbol-name]))
+  (define signature (hash-ref value 'signature 'null))
+  (unless (or (eq? signature 'null) (string? signature))
+    (raise-arguments-error 'payload-bytes->manifest
+                           "artifact signature must be null or base64 text"
+                           "value"
+                           signature))
   (update-artifact
    (string->symbol (required value 'platform string? "string"))
    (string->symbol (required value 'architecture string? "string"))
@@ -169,6 +163,7 @@
    (required value 'size exact-positive-integer? "positive integer")
    (string->symbol (required value 'installer string? "string"))
    (required value 'arguments (lambda (v) (and (list? v) (andmap string? v))) "array of strings")
+   (if (eq? signature 'null) #f signature)
    component))
 
 (define (payload-bytes->manifest payload)

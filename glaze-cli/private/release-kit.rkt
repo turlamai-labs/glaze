@@ -260,7 +260,7 @@ TEST
                   (* 512 1024 1024)))
 
 ;; Returns a controller in its initial state; the caller starts the check
-;; and polls `managed-updater-state` on its own schedule.
+;; and polls `updater-state` on its own schedule.
 (define (make-updater download-dir #:rollout-bucket [bucket 0])
   (make-managed-updater (update-config #:rollout-bucket bucket)
                         (hash-ref (read-config) 'feed-url)
