@@ -10,21 +10,18 @@ transport to Waybill. No second feed format or signing implementation.
 (require glaze/update glaze/managed-update)
 
 (define updater
-  (make-managed-updater config manifest-url download-path
-                        #:installer 'msi))
-(managed-updater-start-check! updater)
-(managed-updater-wait updater 40)
-(managed-updater-state updater)
+  (make-managed-updater config manifest-url download-path))
+(updater-check! updater)
+(updater-wait updater 40)
+(updater-state updater)
 ;; Once phase is "available":
-(managed-updater-start-download! updater)
+(updater-download! updater)
 ;; Poll state on the application's own schedule; never wait on a UI callback.
 ```
 
-The constructor accepts an existing `updater-config`, HTTPS manifest URL,
-and a caller-owned destination path (resolved once at construction). Optional
-`#:component` selects exactly `'app`, `'cli`, or `'tool'`; the default is `'app`. Each artifact must declare its component in the signed manifest. `#:installer` selects the installed format without fallback; omit it only if
-there is one matching installer. Ambiguous selection fails closed. Optional
-`#:trusted-ca-file` supplies scoped CA trust for both operations. Keep the
+`make-managed-updater` accepts an existing `updater-config`, HTTPS manifest URL
+and a caller-owned destination path (resolved once at construction). Each
+artifact must declare its component in the signed manifest. Keep the
 configuration, pinned key and destination under trusted backend ownership.
 Never accept these values directly from a web page or remote command.
 
@@ -42,17 +39,17 @@ forwarded to the existing transport without a second watchdog:
 
 All deadlines must be finite positive real numbers; the manifest size limit
 must be an exact positive integer. Transfer deadlines do not interrupt
-synchronous signature verification. The timeout of `managed-updater-wait`
+synchronous signature verification. The timeout of `updater-wait`
 only bounds the caller's wait and does not cancel the worker.
 
 | Procedure | Contract |
 | --- | --- |
-| `managed-updater?` | Recognize a controller. |
-| `managed-updater-start-check!` | Reserve an operation, clear any old candidate, start a worker; return void. |
-| `managed-updater-start-download!` | Require a selected authenticated candidate, reserve an operation, start a worker; return void. |
-| `managed-updater-state` | Immutable snapshot with symbol keys and JSON-compatible values. |
-| `managed-updater-cancel!` | Return true when a request is posted to the active operation, false when idle. |
-| `managed-updater-wait` | Wait for the operation active at entry; optional timeout in seconds, false for no timeout. Return true on termination, false on timeout. Not a success result. |
+| `updater?` | Recognize a controller. |
+| `updater-check!` | Reserve an operation, clear any old candidate, start a worker; return void. |
+| `updater-download!` | Require a selected authenticated candidate, reserve an operation, start a worker; return void. |
+| `updater-state` | Immutable snapshot with symbol keys and JSON-compatible values. |
+| `updater-cancel!` | Return true when a request is posted to the active operation, false when idle. |
+| `updater-wait` | Wait for the operation active at entry; optional timeout in seconds, false for no timeout. Return true on termination, false on timeout. Not a success result. |
 
 Only one operation may be active per controller; conflicting starts raise.
 The caller must coordinate all other writers to the download destination.
