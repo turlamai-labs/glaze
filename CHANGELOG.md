@@ -19,7 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   feed, draft GitHub release). Pass `--without-updates` to leave out only the
   in-app update client.
 - `raco glaze updater-keygen --pin-config <rktd> --key-id <id>` pins the public
-  key (`shared/update-public.pem`) and key id into the generated trust root.
+  key (`shared/update-public.pem`) key id into the generated trust root.
+- `raco glaze init` now scaffolds a default Content-Security-Policy
+  (`default-src 'self'; object-src 'none'; base-uri 'none'`) in both
+  `main.rkt` and `verify.rkt`, so a generated application starts with the
+  policy in effect and its acceptance evidence is produced under it. The
+  carrier applies no policy by default, so existing applications are
+  unchanged (glaze#172).
 - `raco glaze doctor --release` runs the in-repository release gate: every kit
   file present and wired, and the update trust root either fully unpinned
   (skip) or fully configured (pass); a partial trust root fails.
