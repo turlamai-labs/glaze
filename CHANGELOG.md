@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- CI is split: the macOS legs run in a separate `CI macOS` workflow, so a
+  hosted-runner capacity cancellation on macOS no longer marks the Linux and
+  Windows run failed or forces it to be rerun. The cross-platform acceptance
+  matrix is folded in `CI macOS` from the `CI` run of the same commit.
+
 ### Added
 
 - `raco glaze init` now generates a complete release kit: `VERSION`, `info.rkt`
