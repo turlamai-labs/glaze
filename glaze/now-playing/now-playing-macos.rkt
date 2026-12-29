@@ -75,19 +75,25 @@
                    ;; "?" type encoding; MPRemoteCommand addTarget:action:
                    ;; validates the action signature at registration time
                    ;; and aborts on "?". Publish the real signature
-                   ;; (void, self, _cmd, one id) so validation and
-                   ;; NSInvocation both see a well-formed method.
+                   ;; (MPRemoteCommandHandlerStatus, self, _cmd, one id) so
+                   ;; validation and NSInvocation both see a well-formed
+                   ;; method. Since macOS 26 MediaPlayer also aborts on a
+                   ;; void return: the action must return the handler
+                   ;; status or take a completion handler (podlens#118).
                    (- _id
                       (methodSignatureForSelector: [_SEL aSel])
-                      (tell NSMethodSignature signatureWithObjCTypes: #:type _string "v@:@"))
-                   (- _void
+                      (tell NSMethodSignature signatureWithObjCTypes: #:type _string "i@:@"))
+                   (- _int
                       (glazeCommand: [_id sender])
                       ;; sender is an MPRemoteCommandEvent; the command object is its
                       ;; `command` property, which is what the table is keyed by.
+                      ;; MPRemoteCommandHandlerStatus: 0 success, 3 unknown command.
                       (define cmd (hash-ref command-table (tell #:type _id sender command) #f))
                       (define handler (unbox handler-box))
-                      (when (and cmd handler)
-                        (handler cmd #f))))
+                      (if (and cmd handler)
+                          (let ([status (handler cmd #f)])
+                            (if (exact-nonnegative-integer? status) status 0))
+                          3)))
 
 (define target #f)
 (define (ensure-target!)

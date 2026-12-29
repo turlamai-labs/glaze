@@ -4,7 +4,7 @@
 
 **Human-first. Agent-native. Local by design. —— 为人而生，为 Agent 原生设计，本地优先。**
 
-[![CI](https://github.com/turlamai/glaze/actions/workflows/ci.yml/badge.svg)](https://github.com/turlamai/glaze/actions/workflows/ci.yml) ![Racket](https://img.shields.io/badge/Racket-9F1D20?logo=racket&logoColor=white) [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Version](https://img.shields.io/github/v/release/turlamai/glaze?label=version)](https://github.com/turlamai/glaze/releases/latest)
+[![CI](https://github.com/turlamai-labs/glaze/actions/workflows/ci.yml/badge.svg)](https://github.com/turlamai-labs/glaze/actions/workflows/ci.yml) ![Racket](https://img.shields.io/badge/Racket-9F1D20?logo=racket&logoColor=white) [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Version](https://img.shields.io/github/v/release/turlamai-labs/glaze?label=version)](https://github.com/turlamai-labs/glaze/releases/latest)
 
 [English](README.md) · **中文**
 
@@ -135,7 +135,7 @@ raco glaze dev
 
 > 想直接从 GitHub 检出安装而不走包索引？
 > ```bash
-> git clone https://github.com/turlamai/glaze.git
+> git clone https://github.com/turlamai-labs/glaze.git
 > cd glaze
 > raco pkg install --auto --link "$PWD"
 > ```
@@ -234,7 +234,7 @@ raco glaze build --name myapp --sign 40HEXCHARS --installer
 
 ### 产品权益授权
 
-产品许可证有意放在 Glaze 框架边界之外。需要离线可验证商业权益的应用可以将 Glaze 与 [Permit](https://github.com/turlamai/permit) 或其他独立权益库组合使用；Glaze 本身不依赖它。需要在线结账、支付事件处理或凭证交付时，产品还可以把 [Commerce](https://github.com/turlamai/commerce) 作为独立的产品/服务层依赖；手工销售与完全离线产品不需要 Commerce。支付渠道密钥、Commerce 密钥、Permit 权益签名、Glaze 更新签名和平台代码签名始终分属不同职责与信任域。
+产品许可证有意放在 Glaze 框架边界之外。需要离线可验证商业权益的应用可以将 Glaze 与 [Permit](https://github.com/turlamai-labs/permit) 或其他独立权益库组合使用；Glaze 本身不依赖它。需要在线结账、支付事件处理或凭证交付时，产品还可以把 [Commerce](https://github.com/turlamai-labs/commerce) 作为独立的产品/服务层依赖；手工销售与完全离线产品不需要 Commerce。支付渠道密钥、Commerce 密钥、Permit 权益签名、Glaze 更新签名和平台代码签名始终分属不同职责与信任域。
 
 ### 更新完整性
 
@@ -722,7 +722,6 @@ CI 在三大平台跑两者，并用 `package` job 构建、校验安装器。�
 - **macOS 需要交互式会话** —— WKWebView 启动需要已登录的图形桌面；headless 或 SSH 会话会带指引失败，不会回退到浏览器。
 - **Windows 需要 WebView2 Runtime** —— Glaze 只随包提供 `WebView2Loader.dll`，不包含 Evergreen Runtime；缺失 Runtime 会在启动时被诊断。
 - **Windows ARM64 使用独立 loader** —— Glaze 同时提供 `win-x64` 与 `win-arm64` `WebView2Loader.dll`，按 Racket 进程架构选择；CI 在 ARM64 主机上跑原生 arm64。x64 构建仍可在 ARM64 上以模拟方式运行。
-- **Intel macOS 的 CI 只做构建** —— 托管 Intel runner 没有 WindowServer 会话，CI 只能证明原生 x64 构建与打包路径，无法打开真实窗口。真实窗口测试需在桌面 Intel Mac 或自托管 runner 上跑。
 - **安装器工具链是外部依赖** —— MSI 需要 WiX，dmg/公证需要 macOS 工具，Linux 需要 dpkg/rpm/AppImage 工具。工具链缺失时 `--installer` 会告警并降级为 zip/tar.gz；这是分发格式降级，不是 UI runtime 回退。
 - **无障碍与输入法由应用负责** —— Glaze 只承载系统 WebView，不额外提供无障碍层。语义化 HTML、焦点顺序、名称/角色、大字号和输入法行为必须由产品在各平台设计和验证。
 - **没有移动端目标** —— 仅 Windows、macOS、Linux 桌面。

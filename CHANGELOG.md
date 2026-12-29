@@ -7,8 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `raco glaze init` now generates a complete release kit: `VERSION`, `info.rkt`
+  (version carriers for `check-release-version`), `CHANGELOG.md`, a README
+  Install section, `scripts/update-keys.sh`, `scripts/make-update-manifest.sh`
+  (trust-root guarded), `tests/update-test.rkt`, a fail-closed
+  `app/update.rkt` + `shared/update.rktd` update client, and real
+  `.github/workflows/ci.yml` / `release.yml` (three-platform build on a `v*`
+  tag, Developer ID signing with fail-closed tag behaviour, signed update
+  feed, draft GitHub release). Pass `--without-updates` to leave out only the
+  in-app update client.
+- `raco glaze updater-keygen --pin-config <rktd> --key-id <id>` pins the public
+  key (`shared/update-public.pem`) and key id into the generated trust root.
+- `raco glaze doctor --release` runs the in-repository release gate: every kit
+  file present and wired, and the update trust root either fully unpinned
+  (skip) or fully configured (pass); a partial trust root fails.
+
 ### Fixed
 
+- Windows: `raco glaze build --icon` now writes every image the `.ico` carries
+  into the executable's icon group. `raco exe --ico` keeps only
+  16/32/48/64/128/256 px and drops the 20/24/28 px images Windows asks for at
+  125%/150%/175% display scaling, so the title-bar icon was upscaled from
+  16 px and showed as a smear. Apps that want crisp icons at every scale
+  generate their `.ico` with those intermediate sizes (troupe#23).
+- Linux: the WebView pump slept a fixed 5 ms between iterations, and a
+  native-bridge round trip crossed it more than once, so every request from
+  the page cost about 11 ms. While the bridge is active the pump now yields
+  to the scheduler instead of sleeping; half a second after the last
+  activity the plain 5 ms yield returns. Measured from the page (200
+  sequential requests, WebKitGTK under Xvfb): p50 11 ms → 1–2 ms, p99 13 ms
+  → 9–10 ms (glaze#283).
 - Windows: `#:appearance 'system` now follows the user's "apps use light
   theme" setting for the title bar. It used to request the dark caption
   unconditionally, which produced a dark title bar over a light page (or
@@ -18,6 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- macOS is Apple silicon only: the Intel macOS leg is removed from the
+  architecture workflow and the consumer canary, and the docs no longer
+  mention Intel macOS (#281).
+- Every macOS CI, canary, baseline and release job runs on the
+  organization's self-hosted Apple-silicon VM runner instead of hosted macOS
+  runners, whose free-plan minutes are exhausted. `setup-glaze` selects the
+  runner's preinstalled Racket instead of installing it.
 - Reduce root `AGENTS.md` to the family library skeleton (positioning,
   source map, required validation, invariants, family contracts, current
   decisions). Native-host pitfalls, packaging rules, local HTTP hardening
@@ -780,7 +817,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Removed the built-in RSA product-licensing module and the `raco glaze keygen` /
   `raco glaze license` commands. Product entitlement is deliberately outside
   Glaze's framework boundary; applications may compose with
-  [Permit](https://github.com/turlamai/permit) or another independent
+  [Permit](https://github.com/turlamai-labs/permit) or another independent
   entitlement library instead of framework-owned business policy. Glaze does
   not depend on Permit.
 
@@ -965,7 +1002,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - **keel integration** — glaze is the first consumer of
-  [keel](https://github.com/turlamai/keel), the transport-neutral
+  [keel](https://github.com/turlamai-labs/keel), the transport-neutral
   application contract shared with Rivet:
   - the app lifecycle state machine validates every transition against
     keel's lifecycle contract; every exit (startup and on-ready failures
@@ -992,7 +1029,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - **GLZ1 bridge protocol** (`glaze/bridge`), the first slice of the 1.0
   runtime kernel (docs/architecture-1.0.md, and the working proposal for
-  the shared core in turlamai/rivet#196):
+  the shared core in turlamai-labs/rivet#196):
   - `GET /glaze/hello` — protocol version + route manifest, so a frontend
     that disagrees with the backend fails at connect time;
   - `POST /glaze/invoke` — a versioned request envelope

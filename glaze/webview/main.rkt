@@ -333,8 +333,16 @@
 
 ;; Captures the window contents to a PNG. dest defaults to a fresh temp
 ;; file. Returns the path, or #f when the backend/window cannot be captured.
+;; A window that has not drawn its first frame yet (common on a VM-backed
+;; CI runner) is retried briefly before the capture is reported as failed.
 (define (webview-capture! wv [dest #f])
-  (and (not (webview-closed? wv)) ((ref 'capture!) (webview-handle wv) dest)))
+  (let loop ([attempt 0])
+    (define shot (and (not (webview-closed? wv)) ((ref 'capture!) (webview-handle wv) dest)))
+    (if (or shot (webview-closed? wv) (>= attempt 8))
+        shot
+        (begin
+          (sleep 0.25)
+          (loop (add1 attempt))))))
 
 ;; ---- window controls ----
 (define (webview-appearance wv)
