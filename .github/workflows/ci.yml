@@ -8,6 +8,9 @@ on:
     paths-ignore: ["README.md", "README.zh-CN.md", "docs/family.css", "docs/family.js", "docs/site-kit.version"]
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   # Preserve each main commit's quality evidence; cancel only superseded PR runs.
   group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
