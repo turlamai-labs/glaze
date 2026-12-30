@@ -26,6 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `raco glaze init` release kit: the generated release workflow no longer
+  builds an Intel macOS leg (`macos-15-intel`, `macos-x64.zip` artifacts),
+  matching the family's Apple-silicon-only decision; the arm64 leg runs on
+  the hosted `macos-26` label like Glaze's own release workflow. The
+  manifest script, artifact existence check, `verify-release-assets`
+  requires and the README install table drop the x64 artifact, and
+  `release-kit-test.rkt` guards one hosted arm64 macOS leg with no Intel
+  remnants (#293).
+
 - Windows: `raco glaze build --icon` now writes every image the `.ico` carries
   into the executable's icon group. `raco exe --ico` keeps only
   16/32/48/64/128/256 px and drops the 20/24/28 px images Windows asks for at
