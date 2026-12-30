@@ -84,6 +84,17 @@
 ;; WM_GETICON alone would not do: it returns 0 until a window sets its own
 ;; icon, while the title bar falls back to the class icon, which is what is
 ;; inspected here (GCLP_HICON, GCLP_HICONSM).
+;; A valid 16x16 8-bit RGBA PNG (an opaque square), for the icon checks.
+(define E2E-ICON-PNG
+  (bytes
+  137 80 78 71 13 10 26 10 0 0 0 13
+  73 72 68 82 0 0 0 16 0 0 0 16
+  8 6 0 0 0 31 243 255 97 0 0 0
+  25 73 68 65 84 120 156 99 56 97 35 247
+  159 18 204 48 106 192 168 1 163 6 12 23
+  3 0 9 109 33 31 131 199 81 246 0 0
+  0 0 73 69 78 68 174 66 96 130))
+
 (define (windows-window-class-has-icon? wv)
   (define GetClassLongPtrW
     (get-ffi-obj "GetClassLongPtrW" (ffi-lib "user32") (_fun _pointer _int -> _intptr)))
@@ -144,12 +155,20 @@
 (define close-native-destroyed? #f)
 (define close-state-saved? #f)
 (define state-path (make-temporary-file "glaze-window-state-e2e-~a.json"))
+;; glaze#280: written before the first window opens — open-window
+;; consumes it through the open-time #:icon argument.
+(define icon-png (build-path dir "e2e-icon.png"))
+(call-with-output-file
+ icon-png
+ (lambda (o) (write-bytes E2E-ICON-PNG o))
+ #:exists 'replace)
 (define wv
   (open-window (format "http://127.0.0.1:~a/" port)
                #:title "glaze e2e"
                #:width 640
                #:height 480
                #:window-state state-path
+               #:icon icon-png
                #:on-close (lambda ()
                             (set! close-count (add1 close-count))
                             (set! close-atomic? (in-atomic-mode?))
@@ -172,6 +191,32 @@
 (when (eq? (system-type 'os) 'windows)
   (check! "window icon: window class carries the executable's icon"
           (windows-window-class-has-icon? wv)))
+
+;; glaze#280: a dev-run window must be able to carry the product's own icon
+;; file instead of the racket executable's. The PNG is a 16x16 opaque square,
+;; small enough to embed and valid for every backend decoder (NSImage,
+;; GdkPixbuf, GDI+). Windows verifies through WM_GETICON readback of the
+;; per-window handles; macOS through the dock icon NSApp reports; Linux
+;; through gtk_window_get_icon.
+(check! "window icon: open-time #:icon installs" (webview? wv))
+(check! "window icon: post-creation setter applies"
+        (webview-set-window-icon! wv icon-png))
+(case (system-type 'os)
+  [(windows)
+   (define read-icons
+     (dynamic-require 'glaze/webview/webview-windows 'win:read-window-icons))
+   (define icons (read-icons (webview-handle wv)))
+   (log (format "window icons via WM_GETICON: ~s" icons))
+   (check! "window icon: WM_GETICON reports the installed handles"
+           (and (cons? icons)
+                (exact-positive-integer? (car icons))
+                (exact-positive-integer? (cdr icons))))]
+  [(macosx)
+   (check! "window icon: NSApp reports a custom dock icon"
+           ((dynamic-require 'glaze/webview/webview-macos 'mac:dock-icon-set?)))]
+  [(unix)
+   (check! "window icon: gtk_window_get_icon reports an icon"
+           ((dynamic-require 'glaze/webview/webview-linux 'lin:window-icon-set?) wv))])
 
 ;; Windows menu commands must dispatch only to the installed callback table.
 (when (eq? (system-type 'os) 'windows)

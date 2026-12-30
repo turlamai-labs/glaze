@@ -57,8 +57,10 @@
          screen-area
          focus!
          set-menu!
+         set-window-icon
          closed?
-         lin:webview?)
+         lin:webview?
+         lin:window-icon-set?)
 
 ;; Racket's ffi-lib misses the Debian/Ubuntu multiarch dirs on some hosts
 ;; (dlopen wrapper search path), so try the bare soname first and then
@@ -778,6 +780,32 @@
 
 (define (set-title! wv t)
   (gtk_window_set_title (lin:webview-window wv) t))
+
+;; glaze#280: window icon from an image file. GdkPixbuf decodes PNG/JPEG/ICO
+;; and gtk_window_set_icon installs it on the title bar, taskbar and Alt-Tab.
+;; The GError** slot stays NULL: a failure surfaces as a NULL pixbuf.
+(define gdk_pixbuf_new_from_file
+  (maybe-bind gdk-pixbuf-lib "gdk_pixbuf_new_from_file" (_fun _string _pointer -> _pointer)))
+(define gtk_window_set_icon
+  (maybe-bind gtk-lib "gtk_window_set_icon" (_fun _pointer _pointer -> _void)))
+(define gtk_window_get_icon (maybe-bind gtk-lib "gtk_window_get_icon" (_fun _pointer -> _pointer)))
+
+(define (set-window-icon wv icon-path)
+  (and gtk_window_set_icon
+       gdk_pixbuf_new_from_file
+       (let ([pixbuf (gdk_pixbuf_new_from_file (if (string? icon-path)
+                                                   icon-path
+                                                   (path->string icon-path))
+                                               #f)])
+         (and pixbuf
+              (begin0 #t
+                (gtk_window_set_icon (lin:webview-window wv) pixbuf)
+                ;; gtk_window_set_icon keeps its own reference.
+                (g_object_unref pixbuf))))))
+
+;; e2e readback: whether the window currently carries an icon.
+(define (lin:window-icon-set? wv)
+  (and gtk_window_get_icon (gtk_window_get_icon (lin:webview-window wv)) #t))
 
 (define (set-size! wv width height)
   ((or gtk_window_resize gtk_window_set_default_size) (lin:webview-window wv) width height))

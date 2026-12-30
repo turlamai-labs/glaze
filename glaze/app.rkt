@@ -269,6 +269,7 @@
                          #:window-state [state-path #f]
                          #:native-transport [native-transport #f]
                          #:capability [capability #f]
+                         #:icon [icon #f]
                          #:on-close [user-on-close (lambda () (void))])
   (define app (current-app))
   (unless (glaze-app? app)
@@ -293,6 +294,8 @@
     (if (glaze-app-native-info app)
         (native-transport-csp-headers (app-native-default-transport (glaze-app-native-info app)))
         '()))
+  (when (and icon (not (file-exists? icon)))
+    (raise-arguments-error 'open-app-window "icon file does not exist" "icon" icon))
   (when (and native-transport
              (pair? app-csp-headers)
              (not (equal? app-csp-headers (native-transport-csp-headers native-transport))))
@@ -341,6 +344,7 @@
                     #:appearance appearance
                     #:window-state state-path
                     #:native-transport window-transport
+                    #:icon icon
                     #:on-close (lambda ()
                                  (with-handlers ([exn:fail? (lambda (e) (reporter e "app:on-close"))])
                                    (user-on-close))
@@ -400,6 +404,7 @@
                  #:app-id [app-id #f]
                  #:appearance [appearance 'system]
                  #:window-state [window-state-option #f]
+                 #:icon [icon #f]
                  #:transport [transport 'http]
                  #:on-ready [on-ready (lambda (wv url) (void))])
   (call-with-headless-stdio
@@ -410,6 +415,8 @@
        (raise-argument-error 'run-app "(or/c 'system 'light 'dark)" appearance))
      (unless (memq transport '(http native))
        (raise-argument-error 'run-app "(or/c 'http 'native)" transport))
+     (when (and icon (not (file-exists? icon)))
+       (raise-arguments-error 'run-app "icon file does not exist" "icon" icon))
      (define native? (eq? transport 'native))
      ;; Native backend startup checks whether policy-bearing responses are supported.
      ;; The native transport has no listener to protect: the message handler is
@@ -565,6 +572,7 @@
                             #:appearance appearance
                             #:window-state state-path
                             #:native-transport native-transport-handle
+                            #:icon icon
                             #:on-close (make-on-close))))
        ;; The first close callback can race startup. Only the thread that still
        ;; owns starting may enter ready and call on-ready; a concurrent quit has

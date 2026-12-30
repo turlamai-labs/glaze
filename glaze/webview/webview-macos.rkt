@@ -78,8 +78,10 @@
          screen-area
          focus!
          set-menu!
+         set-window-icon
          closed?
          mac:webview?
+         mac:dock-icon-set?
          mac:webview-window
          mac:webview-webview
          mac:webview-thread)
@@ -102,6 +104,7 @@
 (import-class NSString
               NSNull
               NSApplication
+              NSImage
               NSProcessInfo
               NSMenu
               NSMenuItem
@@ -1056,3 +1059,28 @@
       (tellv app activate)
       (tellv app activateIgnoringOtherApps: #:type _bool #t))
   (tellv (mac:webview-window wv) makeKeyAndOrderFront: #:type _id (tell NSNull null)))
+
+;; glaze#280: a dev run has no app bundle, so under `racket` the dock and
+;; task switcher show the Racket icon; NSWindow carries no title-bar icon
+;; on macOS, making the process-wide application icon the equivalent
+;; surface. The box keeps the NSImage alive (alloc returned it retained;
+;; the last call wins). Packaged .app bundles keep their bundle icon.
+(define dock-icon-box (box #f))
+(define (set-window-icon wv icon-path)
+  (with-handlers ([exn:fail? (lambda (_) #f)])
+    (define image
+      (tell (tell NSImage alloc)
+            initWithContentsOfFile:
+            (->nsstring (if (string? icon-path)
+                            icon-path
+                            (path->string icon-path)))))
+    (and (cast image _id _pointer)
+         (begin
+           (tellv (tell NSApplication sharedApplication) setApplicationIconImage: #:type _id image)
+           (set-box! dock-icon-box image)
+           #t))))
+
+;; e2e readback: whether the process currently shows a custom dock icon.
+(define (mac:dock-icon-set?)
+  (define image (tell (tell NSApplication sharedApplication) applicationIconImage))
+  (and (cast image _id _pointer) #t))
