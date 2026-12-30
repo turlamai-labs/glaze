@@ -373,8 +373,7 @@ jobs:
   macos-dmg:
     name: Build macOS dmg
     needs: source
-    # Apple silicon only, on hosted Apple silicon (hosted macOS
-    # minutes are exhausted). Its Racket is preinstalled; see setup-glaze.
+    # Apple silicon only, on GitHub's hosted Apple-silicon runner.
     runs-on: macos-26
     timeout-minutes: 25
     env:
