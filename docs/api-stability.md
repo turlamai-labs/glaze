@@ -476,10 +476,16 @@ browser action runs. The exact per-platform list:
 
 The flag removes browser chrome behaviours only; the page's DOM and the
 bridge are unchanged. Devtools remain under `#:devtools?` (default off).
-The webview e2e battery proves the keydown path on every platform with
-platform-native synthetic input (CGEvent pid-directed on macOS,
-PostMessage to the focused WebView2 child on Windows, XTest under Xvfb
-on Linux — GDK needs its X11 backend there: an acceptance host that
-also runs a Wayland compositor must set `GDK_BACKEND=x11`, since GDK3
+The webview e2e battery proves the keydown path with platform-native
+synthetic input (CGEvent pid-directed on macOS, XTest under Xvfb on
+Linux — GDK needs its X11 backend there: an acceptance host that also
+runs a Wayland compositor must set `GDK_BACKEND=x11`, since GDK3
 otherwise connects to the compositor's default socket and the window
-never reaches the Xvfb display).
+never reaches the Xvfb display). On Windows no unattended session (VM
+or CI runner) accepts synthetic keyboard input — real focus never lands
+and Chromium drops keys to a window it thinks is blurred (SetFocus /
+AttachThreadInput / AppActivate / a posted WM_SETFOCUS all fail) — so
+the battery verifies the settings readback instead: the six accelerator
+settings read back false, which is the same surface raw-keys turns off.
+`win:inject-key` remains as a manual acceptance helper for interactive
+desktop sessions.

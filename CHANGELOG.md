@@ -35,10 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   degrade with a log line); macOS and WebKitGTK suppress the default
   context menu with a document-start user script, and on macOS Option
   stays a modifier — Option+a arrives as `code=KeyA` with `altKey=true`.
-  The webview e2e battery proves the keydown path on all three WebViews
-  with platform-native synthetic input (CGEvent pid-directed on macOS,
-  PostMessage to the focused WebView2 child on Windows, XTest under
-  Xvfb on Linux) (glaze#284).
+  The webview e2e battery proves the keydown path with platform-native
+  synthetic input (CGEvent pid-directed on macOS, XTest under Xvfb on
+  Linux); on Windows it reads the six accelerator settings back false —
+  no unattended session (VM or CI runner) accepts synthetic keyboard
+  input, so the settings readback is the verification there
+  (glaze#284).
 
 ### Fixed
 
