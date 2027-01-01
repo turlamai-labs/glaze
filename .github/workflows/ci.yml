@@ -5,9 +5,10 @@ on:
     paths-ignore: ["README.md", "README.zh-CN.md", "docs/family.css", "docs/family.js", "docs/site-kit.version"]
     branches: [main]
   pull_request:
-    paths-ignore: ["README.md", "README.zh-CN.md", "docs/family.css", "docs/family.js", "docs/site-kit.version"]
     branches: [main]
 
+  schedule:
+    - cron: "0 6 * * *"
 concurrency:
   # Preserve each main commit's quality evidence; cancel only superseded PR runs.
   group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
