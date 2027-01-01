@@ -216,7 +216,8 @@
            ((dynamic-require 'glaze/webview/webview-macos 'mac:dock-icon-set?)))]
   [(unix)
    (check! "window icon: gtk_window_get_icon reports an icon"
-           ((dynamic-require 'glaze/webview/webview-linux 'lin:window-icon-set?) wv))])
+           ((dynamic-require 'glaze/webview/webview-linux 'lin:window-icon-set?)
+            (webview-handle wv)))])
 
 ;; Windows menu commands must dispatch only to the installed callback table.
 (when (eq? (system-type 'os) 'windows)

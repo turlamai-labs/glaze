@@ -1757,15 +1757,13 @@
    (get-ffi-obj "GdiplusStartup" gdiplus (_fun _pointer _pointer _pointer -> _int32) (lambda () #f))))
 (define GdipCreateBitmapFromFile
   (and gdiplus
-       (get-ffi-obj "GdipCreateBitmapFromFile"
-                    gdiplus
-                    (_fun _pointer (_ptr o _pointer) -> _int32)
+       (get-ffi-obj "GdipCreateBitmapFromFile" gdiplus
+                    (_fun _pointer _pointer -> _int32)
                     (lambda () #f))))
 (define GdipCreateHICONFromBitmap
   (and gdiplus
-       (get-ffi-obj "GdipCreateHICONFromBitmap"
-                    gdiplus
-                    (_fun _pointer (_ptr o _pointer) -> _int32)
+       (get-ffi-obj "GdipCreateHICONFromBitmap" gdiplus
+                    (_fun _pointer _pointer -> _int32)
                     (lambda () #f))))
 (define GdipDisposeImage
   (and gdiplus (get-ffi-obj "GdipDisposeImage" gdiplus (_fun _pointer -> _int32) (lambda () #f))))
