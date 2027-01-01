@@ -52,6 +52,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   a light title bar over a dark page when the page pinned its own theme)
   on light-mode systems. The preference is re-read on every system theme
   change while the window is open.
+- Windows: the tray's WindowProc callable is now a single process-wide
+  object instead of a per-tray one. The tray window class is registered
+  once per process and every later tray window inherits its callback from
+  the class, so a per-tray callable died with its tray while the class
+  still pointed at it; after a tray closed, the next tray's next
+  dispatched message jumped into the freed callable and crashed the
+  process (0xC0000005). Found by `tray-test.rkt` on Windows x64, which
+  creates and closes several trays in one process (glaze#290).
 
 ### Changed
 
