@@ -98,6 +98,16 @@
   (check-false (set-member? expected-dts "surfaceLegacy"))
   (check-true (set-member? expected-dts "surfaceItemsEcho")))
 
+(test-case "both api.js clients carry the glaze.ime composition binding"
+  ;; glaze.ime rides the generated api.js on both transports (glaze#285).
+  ;; It is a static block, not a route entry, so presence is the surface
+  ;; contract: onComposition, forward, moveAnchor and the surrogate.
+  (check-true (and (string-contains? native-js "glaze.ime =") #t) "native api.js defines glaze.ime")
+  (check-true (and (string-contains? http-js "glaze.ime =") #t) "HTTP api.js defines glaze.ime")
+  (for ([name (in-list '("onComposition:" "forward:" "moveAnchor:" "surrogate:"))])
+    (check-true (and (string-contains? native-js name) #t) (format "native api.js exposes ~a" name))
+    (check-true (and (string-contains? http-js name) #t) (format "HTTP api.js exposes ~a" name))))
+
 (test-case "generated-client errors carry the bridge code on both transports"
   ;; The native client rejects with err.code from the GLZ1 envelope; the
   ;; HTTP client must parse the error envelope and attach the same code,

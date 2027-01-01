@@ -54,7 +54,7 @@
          glaze/events
          glaze/native-transport
          glaze/server
-         (only-in glaze/types GString)
+         (only-in glaze/types GInt64 GString)
          (only-in glaze/tray/tray-protocol make-menu make-menu-item)
          glaze/webview/main)
 
@@ -685,6 +685,34 @@
    "    });"
    "  });"
    "});"
+   ;; glaze.ime conformance (glaze#285): the page-side composition
+   ;; plumbing rides api.js; synthetic events prove the full loop —
+   ;; the delegated capture listener, forwarding to the app's own api
+   ;; entry, and the caret surrogate the engine attaches to. Real-IME
+   ;; behavior stays a manual acceptance item (no IME on CI runners).
+   "chain = chain.then(function () {"
+   "  var imeSeen = [];"
+   "  glaze.ime.onComposition(function (p) {"
+   "    imeSeen.push(p.phase + '=' + p.text);"
+   "  });"
+   "  glaze.ime.forward('ime');"
+   "  var target = glaze.ime.surrogate();"
+   "  function comp(kind, data) {"
+   "    target.dispatchEvent(new CompositionEvent(kind, { data: data, bubbles: true }));"
+   "  }"
+   "  comp('compositionstart', '');"
+   "  comp('compositionupdate', '你好');"
+   "  comp('compositionupdate', '你好世界');"
+   "  comp('compositionend', '你好世界');"
+   "  glaze.ime.moveAnchor(42, 24);"
+   "  var rect = target.getBoundingClientRect();"
+   "  return glaze.invoke('api/ime-report', {"
+   "    composition: imeSeen.join(','),"
+   "    anchorAt: Math.round(rect.left) === 42 && Math.round(rect.top) === 24,"
+   "    focused: document.activeElement === target,"
+   "    forwardError: glaze.ime.lastError === null ? null : String(glaze.ime.lastError)"
+   "  });"
+   "});"
    "chain = chain.then(function () {"
    "  results.href = location.href;"
    "  return glaze.invoke('api/conf-done', results);"
@@ -699,9 +727,20 @@
 (define conf-sema (make-semaphore 0))
 (define slow-canceled (box #f))
 (define conf-bus (make-event-bus))
+;; glaze.ime conformance state (glaze#285): api/ime collects each
+;; forwarded composition event (typed), api/ime-report the page-side view.
+(define ime-forwarded (box '()))
+(define ime-summary (box #f))
 
 (define-api-routes conf-typed
-                   [(POST "api/typed-echo") (typed-echo [word GString]) (hasheq 'word word)])
+                   [(POST "api/typed-echo") (typed-echo [word GString]) (hasheq 'word word)]
+                   [(POST "api/ime")
+                    (ime-typed [phase GString] [text GString] [seq GInt64])
+                    (begin
+                      (set-box! ime-forwarded
+                                (cons (hasheq 'phase phase 'text text 'seq seq)
+                                      (unbox ime-forwarded)))
+                      (hasheq 'ok #t))])
 
 (define nt-routes
   (append conf-typed
@@ -734,6 +773,10 @@
                                     (sleep 0.1)
                                     (bus-broadcast! conf-bus 'conf-evt (hasheq 'n n)))))
                         (hasheq 'ready #t)))
+                (POST "api/ime-report"
+                      (lambda (req)
+                        (set-box! ime-summary (request-json-body req))
+                        (hasheq 'saved #t)))
                 (POST "api/conf-done"
                       (lambda (req)
                         (set-box! conf-results (request-json-body req))
@@ -795,6 +838,28 @@
         (wait-until (lambda () (unbox slow-canceled)) 10))
 (check! "events: three broadcasts delivered in order"
         (equal? (and (hash? results) (hash-ref (hash-ref results 'events #f) 'detail #f)) "1,2,3"))
+;; glaze.ime conformance (glaze#285): the page drove synthetic
+;; composition events through the delegated capture listener into the
+;; typed api/ime entry; the report route confirms the page-side view
+;; (subscription stream, anchor geometry, focus, no forward error).
+;; Real-IME behavior stays a manual acceptance item (no IME on runners).
+(define ime-fw (reverse (unbox ime-forwarded)))
+(check! "ime: composition events forwarded in order with committed text"
+        (equal? (map (lambda (h) (list (hash-ref h 'phase) (hash-ref h 'text))) ime-fw)
+                '(("start" "") ("update" "你好") ("update" "你好世界") ("end" "你好世界"))))
+(check! "ime: forwarded sequence numbers increase across the session"
+        (equal? (map (lambda (h) (hash-ref h 'seq)) ime-fw) '(1 2 3 4)))
+(define ime-rep (unbox ime-summary))
+(check! "ime: page subscription matches the forwarded stream"
+        (equal? (and (hash? ime-rep) (hash-ref ime-rep 'composition #f))
+                "start=,update=你好,update=你好世界,end=你好世界"))
+(check! "ime: caret surrogate sits at the anchor and holds focus"
+        (and (hash? ime-rep) (hash-ref ime-rep 'anchorAt #f) (hash-ref ime-rep 'focused #f)))
+(check! "ime: composition forwarding reported no error"
+        ;; The page reports String(lastError) on a forwarding failure and
+        ;; JSON null otherwise (read-json yields the symbol 'null, which is
+        ;; truthy). No error ⇔ the value is not a string.
+        (not (string? (and (hash? ime-rep) (hash-ref ime-rep 'forwardError "")))))
 (check! "navigation policy: native page really runs on the controlled origin"
         (string-prefix? (or (and (hash? results) (hash-ref results 'href #f)) "")
                         (native-app-origin)))
