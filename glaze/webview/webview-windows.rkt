@@ -1757,12 +1757,14 @@
    (get-ffi-obj "GdiplusStartup" gdiplus (_fun _pointer _pointer _pointer -> _int32) (lambda () #f))))
 (define GdipCreateBitmapFromFile
   (and gdiplus
-       (get-ffi-obj "GdipCreateBitmapFromFile" gdiplus
+       (get-ffi-obj "GdipCreateBitmapFromFile"
+                    gdiplus
                     (_fun _pointer _pointer -> _int32)
                     (lambda () #f))))
 (define GdipCreateHICONFromBitmap
   (and gdiplus
-       (get-ffi-obj "GdipCreateHICONFromBitmap" gdiplus
+       (get-ffi-obj "GdipCreateHICONFromBitmap"
+                    gdiplus
                     (_fun _pointer _pointer -> _int32)
                     (lambda () #f))))
 (define GdipDisposeImage
@@ -1806,12 +1808,16 @@
      (ensure-gdiplus!)
      (call-with-wstr (path->string path)
                      (lambda (p)
-                       (define-values (status bitmap) (GdipCreateBitmapFromFile p))
+                       (define bitmap-out (malloc _pointer 'atomic))
+                       (define status (GdipCreateBitmapFromFile p bitmap-out))
+                       (define bitmap (and (= status 0) (ptr-ref bitmap-out _pointer)))
                        (cond
-                         [(and (= status 0) bitmap)
-                          (define-values (hstatus hicon) (GdipCreateHICONFromBitmap bitmap))
+                         [bitmap
+                          (define hicon-out (malloc _pointer 'atomic))
+                          (define hstatus (GdipCreateHICONFromBitmap bitmap hicon-out))
+                          (define hicon (and (= hstatus 0) (ptr-ref hicon-out _pointer)))
                           (GdipDisposeImage bitmap)
-                          (values (and (= hstatus 0) hicon) #f)]
+                          (values hicon #f)]
                          [else (values #f #f)])))]
     [else (values #f #f)]))
 
