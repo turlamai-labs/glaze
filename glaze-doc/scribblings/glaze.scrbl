@@ -809,6 +809,44 @@ The generated @litchar{/glaze/api.js} exposes route-specific functions plus
 @litchar{glaze.call(...)} and @litchar{glaze.on(...)}.
 }
 
+@subsection[#:tag "ime"]{IME Composition Input}
+
+An app that renders its own editor (a canvas-drawn caret, no DOM text
+control) still needs native input methods for CJK input. The generated
+@litchar{/glaze/api.js} ships a static @litchar{glaze.ime} block on both
+transports — pure DOM, no extra script:
+
+@itemlist[
+  @item{@litchar{glaze.ime.moveAnchor(x, y)} moves the hidden caret
+  surrogate to viewport coordinates @litchar{(x, y)} and focuses it, so
+  the engine places the candidate window at the app's rendered caret.}
+  @item{@litchar{glaze.ime.forward(name)} routes every composition event
+  to the app's own generated entry @litchar{glaze.api[name]}: one invoke
+  per event with @tt{{phase, text, seq}} — @tt{phase} is @tt{'start'} /
+  @tt{'update'} / @tt{'end'}, @tt{text} is the composition string (the
+  committed text on @tt{'end'}), and @tt{seq} increases across the
+  session. A rejecting route lands in @litchar{glaze.ime.lastError} and
+  never interrupts the composition.}
+  @item{@litchar{glaze.ime.onComposition(fn)} subscribes to the same
+  stream in-page, without a round trip.}
+  @item{@litchar{glaze.ime.surrogate()} returns the hidden input element
+  the engine attaches to (lazily created, absolutely positioned).}
+]
+
+@verbatim{
+glaze.ime.onComposition(function (p) {
+  drawComposition(p.text);       // phase: start | update | end
+});
+glaze.ime.forward('ime');       // each event -> POST api/ime
+glaze.ime.moveAnchor(42, 24);   // candidates follow the rendered caret
+}
+
+The conformance suite proves the plumbing with synthetic
+@tt{CompositionEvent}s through the delegated capture listener into the
+app's own entry; real IME candidate-window placement stays a manual
+acceptance item (CI runners have no IME).
+}
+
 @section[#:tag "events"]{Event Push}
 
 @defmodule[glaze/events]
@@ -1129,7 +1167,8 @@ The native twin of the HTTP api.js, served by the scheme handler at
 @tt{/glaze/api.js}: binds @tt{glaze.call} / @tt{glaze.invoke} /
 @tt{glaze.invokeStream} / @tt{glaze.cancel} / @tt{glaze.hello} /
 @tt{glaze.on} and one generated function per route over the transport
-bindings.
+bindings, plus the static @litchar{glaze.ime} composition block
+(@secref["ime"]).
 }
 
 @defproc[(generate-api-declarations [routes (listof route?)]) string?]{
