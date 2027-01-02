@@ -95,6 +95,7 @@
                                 webview-set-menu!
                                 webview-set-size!
                                 webview-set-title!
+                                webview-set-window-icon!
                                 webview-set-window-state!
                                 webview-supported?
                                 webview-title
@@ -250,6 +251,8 @@
                                             tray-supported?
                                             tray?))
     (glaze/distribution (build-app channel-accepts-version?
+                                   cli-exe-dest
+                                   cli-exe-name
                                    deb-arch-name
                                    deb-control
                                    default-entry-template

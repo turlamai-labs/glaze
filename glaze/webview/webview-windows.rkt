@@ -80,13 +80,17 @@
          screen-area
          focus!
          set-menu!
+         set-window-icon
          closed?
          win:webview?
          win:webview-hwnd
+         win:read-window-icons
          win:live-event-handler-count
          win:live-completion-handler-count
          win:live-options-count
-         win:apartment-activity-count)
+         win:apartment-activity-count
+         win:inject-key
+         win:raw-keys-settings)
 
 (define-runtime-path here ".")
 (define loader-path (build-path here ".." "native" (webview2-loader-subdir) "WebView2Loader"))
@@ -243,6 +247,12 @@
 ;; ICoreWebView2WebResourceRequestedEventHandler
 (define IID-WebResourceHandler
   (bytes #x4C #xB7 #x00 #xAB #xF1 #x15 #x46 #x46 #x80 #xE8 #xE7 #x63 #x41 #xD2 #x5D #x71))
+;; ICoreWebView2Settings4 (WebView2.h 1.0.2903.40:
+;; IID = cb56846c-4168-4d53-b04f-03b6d6796ff2). The base ICoreWebView2Settings
+;; object from get_Settings upgrades to this via QueryInterface; the versioned
+;; layout carries every raw-keys setting on one interface.
+(define IID-CoreWebView2-Settings4
+  (bytes #x6C #x84 #x56 #xCB #x68 #x41 #x53 #x4D #xB0 #x4F #x03 #xB6 #xD6 #x79 #x6F #xF2))
 
 ;; Error-path diagnostics: unconditional, rare, and the only thing a terminal
 ;; run or a log sink sees by default.
@@ -619,6 +629,30 @@
   (get-ffi-obj "DispatchMessageW" user32 (_fun _pointer -> _intptr) (lambda () #f)))
 (define PostMessageW
   (get-ffi-obj "PostMessageW" user32 (_fun _pointer _uint _uintptr _intptr -> _bool) (lambda () #f)))
+(define PostThreadMessageW
+  (get-ffi-obj "PostThreadMessageW"
+               user32
+               (_fun _uint32 _uint _uintptr _intptr -> _bool)
+               (lambda () #f)))
+;; Wakes the pump on a thread message or on the timeout. The pump is a
+;; Racket thread on the application's OS thread, so it must never block
+;; without a deadline: the Racket code that answers a bridge request can
+;; only run while the pump is not waiting.
+(define MsgWaitForMultipleObjectsEx
+  (get-ffi-obj "MsgWaitForMultipleObjectsEx"
+               user32
+               (_fun _uint _pointer _uint32 _uint _uint -> _uint32)
+               (lambda () #xffffffff)))
+(define QS_ALLINPUT #x04FF)
+(define MWMO_INPUTAVAILABLE #x0002)
+;; Posted to the pump thread when a Racket thread queues a delivery, which
+;; is not a window message, so an idle pump does not sit out its timeout.
+(define WM_GLZ_PUMP_WAKE #x8001)
+(define win:pump-thread-id (box #f))
+(define (wake-native-pump!)
+  (define id (unbox win:pump-thread-id))
+  (when (and id PostThreadMessageW)
+    (PostThreadMessageW id WM_GLZ_PUMP_WAKE 0 0)))
 (define GetModuleHandleW
   (get-ffi-obj "GetModuleHandleW" kernel32 (_fun _pointer -> _pointer) (lambda () #f)))
 (define CoInitialize (get-ffi-obj "CoInitialize" ole32 (_fun _pointer -> _int32) (lambda () #f)))
@@ -638,6 +672,189 @@
      (com-apartment-ensure! webview-apartment GetCurrentThreadId (lambda () (CoInitialize #f))))))
 (define GetClientRect
   (get-ffi-obj "GetClientRect" user32 (_fun _pointer _pointer -> _bool) (lambda () #f)))
+
+;; ---- raw-keys acceptance injection (glaze#284) ----
+;; Post a synthesized key sequence to the WebView2 child window that
+;; owns the keyboard — Chromium's RenderWidgetHost HWND, found by
+;; walking this window's descendants. SendInput injects into the global
+;; desktop focus, which an unattended VM keeps on some shell window
+;; (SetForegroundWindow is denied by the foreground lock), and GetFocus
+;; returns whatever window holds this thread's focus, not Chromium's.
+;; Chromium's window procedure turns posted WM_KEYDOWN/WM_KEYUP into
+;; renderer input like real keys, so the page sees the DOM keydown with
+;; the expected code, while raw-keys holds the browser action off. The
+;; renderer only dispatches keys to a window it thinks is focused, and on
+;; an unattended session (CI runner) the real focus never lands, so the
+;; WM_SETFOCUS/WM_KILLFOCUS pair is posted around the keys too — a
+;; posted WM_SETFOCUS bypasses SetFocus's same-thread requirement and
+;; flips Chromium's own focus tracker.
+(define GetClassNameW
+  (get-ffi-obj "GetClassNameW" user32 (_fun _pointer _pointer _int -> _int) (lambda () #f)))
+(define EnumChildWindows
+  (get-ffi-obj "EnumChildWindows" user32 (_fun _pointer _fpointer _pointer -> _bool) (lambda () #f)))
+(define MapVirtualKeyW
+  (get-ffi-obj "MapVirtualKeyW" user32 (_fun _uint _uint -> _uint) (lambda () #f)))
+(define WM_SETFOCUS #x0007)
+(define WM_KILLFOCUS #x0008)
+(define WM_KEYDOWN #x0100)
+(define WM_KEYUP #x0101)
+(define VK_CONTROL #x11)
+
+;; Chromium class names are ASCII: decode the UTF-16 code units directly.
+(define (window-class-name hwnd)
+  (define buf (make-bytes 512))
+  (define n (GetClassNameW hwnd buf 256))
+  (if (and n (positive? n))
+      (list->string (for/list ([i (in-range n)])
+                      (integer->char (bytes-ref buf (* 2 i)))))
+      ""))
+
+;; Keep the enum callback alive while EnumChildWindows runs its
+;; synchronous walk (Racket GC must not collect it mid-call).
+(define enum-callbacks '())
+(define (child-hwnds hwnd)
+  (define out '())
+  (define cb
+    (function-ptr (lambda (h _l)
+                    (set! out (cons h out))
+                    #t)
+                  (_fun _pointer _pointer -> _bool)))
+  (set! enum-callbacks (cons cb enum-callbacks))
+  (EnumChildWindows hwnd cb #f)
+  (reverse out))
+
+;; Prefer the RenderWidgetHost window (the real keyboard target); any
+;; other Chrome_ window is a fallback. #f when no WebView2 child exists.
+(define (win:webview-keyboard-hwnd wv)
+  (let loop ([queue (list (unbox (win:webview-hwnd-box wv)))]
+             [fallback #f])
+    (cond
+      [(null? queue) fallback]
+      [else
+       (define h (car queue))
+       (define cls (window-class-name h))
+       (cond
+         [(string-contains? cls "RenderWidgetHost") h]
+         [(string-prefix? "Chrome_" cls) (loop (append (cdr queue) (child-hwnds h)) (or fallback h))]
+         [else (loop (append (cdr queue) (child-hwnds h)) fallback)])])))
+
+;; Logical key -> Win32 virtual-key code.
+(define (win:virtual-key key)
+  (case key
+    [(a) #x41]
+    [(r) #x52]
+    [(f5) #x74]
+    [else (raise-argument-error 'win:inject-key "(a r f5)" key)]))
+
+;; The unattended VM keeps the desktop's foreground on some shell window
+;; (SetForegroundWindow is denied by the foreground lock), so the keyboard
+;; focus never reaches the WebView and Chromium drops input for unfocused
+;; windows. PowerShell's WScript.Shell AppActivate activates the window
+;; from outside this process, past the lock; then attach this thread to
+;; the now-foreground thread (sharing input state) and SetFocus the
+;; WebView2 keyboard window for the posted messages.
+(define GetWindowThreadProcessId
+  (get-ffi-obj "GetWindowThreadProcessId" user32 (_fun _pointer _pointer -> _uint32) (lambda () #f)))
+(define GetForegroundWindow
+  (get-ffi-obj "GetForegroundWindow" user32 (_fun -> _pointer) (lambda () #f)))
+(define AttachThreadInput
+  (get-ffi-obj "AttachThreadInput" user32 (_fun _uint32 _uint32 _bool -> _bool) (lambda () #f)))
+(define SetFocusW (get-ffi-obj "SetFocus" user32 (_fun _pointer -> _pointer) (lambda () #f)))
+(define GetWindowTextW
+  (get-ffi-obj "GetWindowTextW" user32 (_fun _pointer _pointer _int -> _int) (lambda () #f)))
+
+;; ASCII title readback for AppActivate.
+(define (window-text hwnd)
+  (define buf (make-bytes 512))
+  (define n (and hwnd GetWindowTextW (GetWindowTextW hwnd buf 256)))
+  (and n
+       (positive? n)
+       (list->string (for/list ([i (in-range n)])
+                       (integer->char (bytes-ref buf (* 2 i)))))))
+
+(define (win:ensure-webview-keyboard-focus wv)
+  (define kbd (win:webview-keyboard-hwnd wv))
+  (when (and kbd SetFocusW AttachThreadInput GetWindowThreadProcessId)
+    ;; Outside-the-process activation past the foreground lock.
+    (define title (or (window-text (unbox (win:webview-hwnd-box wv))) "glaze e2e"))
+    (with-handlers ([exn:fail? (lambda (_) (void))])
+      (system (string-append "powershell -NoProfile -NonInteractive -Command \"(New-Object -ComObject"
+                             " WScript.Shell).AppActivate('\" title \"')\"")))
+    (define fg (GetForegroundWindow))
+    (define fg-thread (and fg (GetWindowThreadProcessId fg #f)))
+    (define our-thread (GetCurrentThreadId))
+    (define other? (and fg-thread (> fg-thread 0) (not (= fg-thread our-thread))))
+    (when other?
+      (AttachThreadInput our-thread fg-thread #t))
+    (SetFocusW kbd)
+    (when other?
+      (AttachThreadInput our-thread fg-thread #f))))
+
+;; Read back the six raw-keys settings from a live webview: the getter
+;; twins of the put slots (vtable indices verified against WebView2.h
+;; 1.0.2903.40). #t only when every accelerator setting is verifiably
+;; off; #f on any readback failure.
+(define (win:raw-keys-settings wv)
+  (define cwv (win:webview-cwv-box wv))
+  (and
+   cwv
+   (let ()
+     (define-values (hr settings) (call-with-out cwv 3)) ; get_Settings
+     (cond
+       [(or (negative? hr) (not settings)) #f]
+       [else
+        (dynamic-wind
+         void
+         (lambda ()
+           (define qi
+             (cast (vtfn settings 0)
+                   _fpointer
+                   (_fun _pointer _bytes (p : (_ptr o _pointer)) -> (h : _int32) -> (values h p))))
+           (define-values (hr4 settings4) (qi settings IID-CoreWebView2-Settings4))
+           (cond
+             [(or (negative? hr4) (not settings4)) #f]
+             [else
+              (dynamic-wind
+               void
+               (lambda ()
+                 (define (settings-get idx)
+                   (define get
+                     (cast (vtfn settings4 idx)
+                           _fpointer
+                           (_fun _pointer (v : (_ptr o _int32)) -> (r : _int32) -> (values r v))))
+                   (define-values (r v) (get settings4))
+                   (and (zero? r) (= v 0) #t))
+                 ;; get_AreDevToolsEnabled = 11, get_AreDefaultContextMenusEnabled
+                 ;; = 13, get_IsBuiltInErrorPageEnabled = 19,
+                 ;; get_AreBrowserAcceleratorKeysEnabled = 23,
+                 ;; get_IsPasswordAutosaveEnabled = 25,
+                 ;; get_IsGeneralAutofillEnabled = 27.
+                 (for/and ([idx (in-list '(11 13 19 23 25 27))])
+                   (settings-get idx)))
+               (lambda () (release-com! settings4)))]))
+         (lambda () (release-com! settings)))]))))
+
+(define (win:inject-key wv key #:ctrl [ctrl? #f])
+  (win:ensure-webview-keyboard-focus wv)
+  (define hwnd (win:webview-keyboard-hwnd wv))
+  (define (post msg vk)
+    (define scan (or (and MapVirtualKeyW (MapVirtualKeyW vk 0)) 0))
+    (define lp (+ 1 (arithmetic-shift scan 16)))
+    (PostMessageW hwnd msg vk lp))
+  (define (post0 msg)
+    (PostMessageW hwnd msg 0 0))
+  (define vk (win:virtual-key key))
+  ;; Fake the activation state around the keys: an unattended session
+  ;; never delivers real focus, and Chromium drops keys to a blurred
+  ;; window, so the WM_SETFOCUS/WM_KILLFOCUS pair rides along.
+  (post0 WM_SETFOCUS)
+  (when ctrl?
+    (post WM_KEYDOWN VK_CONTROL))
+  (post WM_KEYDOWN vk)
+  (post WM_KEYUP vk)
+  (when ctrl?
+    (post WM_KEYUP VK_CONTROL))
+  (post0 WM_KILLFOCUS))
 
 (define-cstruct _WNDCLASSEXW
                 ([cbSize _uint] [style _uint]
@@ -769,7 +986,11 @@
                   isolated-profile?
                   theme-dirty?-box
                   [activity #:mutable]
-                  [menu-state #:mutable])
+                  [menu-state #:mutable]
+                  ;; HICONs installed by set-window-icon and owned by us:
+                  ;; a window does not destroy icons it was handed, so
+                  ;; finish-close! DestroyIcons them (glaze#280).
+                  [icon-handles #:mutable])
   #:transparent)
 
 ;; WebView2 locks its user-data folder and keeps the lock briefly after
@@ -992,6 +1213,45 @@
                         (lambda () (release-com! settings6)))))
       (lambda () (release-com! settings)))]))
 
+;; glaze#284: raw-keys mode turns the browser accelerator surface off
+;; per window. vtable indices verified against WebView2.h 1.0.2903.40:
+;; ICoreWebView2Settings4 (base layout first) put_AreDevToolsEnabled = 12,
+;; put_AreDefaultContextMenusEnabled = 14, put_IsBuiltInErrorPageEnabled
+;; = 20, then Settings4's own put_AreBrowserAcceleratorKeysEnabled = 24,
+;; put_IsPasswordAutosaveEnabled = 26, put_IsGeneralAutofillEnabled = 28.
+;; get_Settings is the inherited ICoreWebView2 slot 3 and returns the base
+;; settings object; one QueryInterface upgrades it. Called before the
+;; first Navigate so every setting holds from the first document.
+;; Returns applied / unsupported / failed, like apply-page-theme!.
+(define (apply-raw-keys! cwv)
+  (define-values (hr settings) (call-with-out cwv 3)) ; get_Settings
+  (cond
+    [(or (negative? hr) (not settings)) 'failed]
+    [else
+     (dynamic-wind
+      void
+      (lambda ()
+        (define qi
+          (cast (vtfn settings 0)
+                _fpointer
+                (_fun _pointer _bytes (p : (_ptr o _pointer)) -> (h : _int32) -> (values h p))))
+        (define-values (hr4 settings4) (qi settings IID-CoreWebView2-Settings4))
+        (cond
+          [(or (negative? hr4) (not settings4)) 'unsupported]
+          [else
+           (dynamic-wind void
+                         (lambda ()
+                           (define (settings-put! idx)
+                             (define put
+                               (cast (vtfn settings4 idx) _fpointer (_fun _pointer _int32 -> _int32)))
+                             (negative? (put settings4 0))) ; FALSE = 0
+                           (define failed
+                             (for/or ([idx (in-list '(12 14 20 24 26 28))])
+                               (settings-put! idx)))
+                           (if failed 'failed 'applied))
+                         (lambda () (release-com! settings4)))]))
+      (lambda () (release-com! settings)))]))
+
 (define (cwv-getter idx) ; LPCWSTR-returning getters (get_Source / get_DocumentTitle)
   (lambda (cwv)
     (and cwv
@@ -1138,38 +1398,43 @@
 
 ;; Queue only message data, not borrowed COM pointers. Resolve the
 ;; interface on the pump thread and discard deliveries after close.
+;; Returns whether anything was delivered, so the pump can tell bridge
+;; activity from idle.
 (define (drain-deliveries! wv)
   (define queue (win:webview-deliver-queue wv))
-  (let loop ()
+  (let loop ([delivered 0])
     (define js (and queue (async-channel-try-get queue)))
-    (when js
-      (define cwv (win:webview-cwv-box wv))
-      (when (and cwv (not (unbox (win:webview-closed?-box wv))))
-        (with-handlers ([exn:fail? (lambda (e) (log "deliver: EXN ~a" (exn-message e)))])
-          (cond
-            [(pair? js)
-             ;; webview-eval! entry (cdr is the caller's script, run as is).
-             ;; ICoreWebView2.ExecuteScript = 29 (WebView2.h 1.0.2903.40:
-             ;; AddScriptToExecuteOnDocumentCreated 24, Remove… 25,
-             ;; ExecuteScript 26 in the header's own IUnknown-less order, plus
-             ;; the three IUnknown slots). No completion handler.
-             (define exec (cast (vtfn cwv 29) _fpointer (_fun _pointer _pointer _pointer -> _int32)))
-             (call-with-wstr (cdr js) (lambda (script) (exec cwv script #f)))]
-            [else
-             (define post (cast (vtfn cwv 32) _fpointer (_fun _pointer _pointer -> _int32)))
-             ;; PostWebMessageAsJson consumes a borrowed input string.
-             ;; Keep it alive for the synchronous COM call, then free it
-             ;; even if the call raises.
-             (define hr
-               (call-with-wstr (native-delivery-json js) (lambda (payload) (post cwv payload))))
-             (trace "deliver: post hr=0x~x" (bitwise-and hr #xffffffff))])))
-      (loop))))
+    (if (not js)
+        (> delivered 0)
+        (let ([cwv (win:webview-cwv-box wv)])
+          (when (and cwv (not (unbox (win:webview-closed?-box wv))))
+            (with-handlers ([exn:fail? (lambda (e) (log "deliver: EXN ~a" (exn-message e)))])
+              (cond
+                [(pair? js)
+                 ;; webview-eval! entry (cdr is the caller's script, run as is).
+                 ;; ICoreWebView2.ExecuteScript = 29 (WebView2.h 1.0.2903.40:
+                 ;; AddScriptToExecuteOnDocumentCreated 24, Remove… 25,
+                 ;; ExecuteScript 26 in the header's own IUnknown-less order,
+                 ;; plus the three IUnknown slots). No completion handler.
+                 (define exec
+                   (cast (vtfn cwv 29) _fpointer (_fun _pointer _pointer _pointer -> _int32)))
+                 (call-with-wstr (cdr js) (lambda (script) (exec cwv script #f)))]
+                [else
+                 (define post (cast (vtfn cwv 32) _fpointer (_fun _pointer _pointer -> _int32)))
+                 ;; PostWebMessageAsJson consumes a borrowed input string.
+                 ;; Keep it alive for the synchronous COM call, then free it
+                 ;; even if the call raises.
+                 (define hr
+                   (call-with-wstr (native-delivery-json js) (lambda (payload) (post cwv payload))))
+                 (trace "deliver: post hr=0x~x" (bitwise-and hr #xffffffff))])))
+          (loop (add1 delivered))))))
 
 (define (open-webview url
                       #:title [title "Glaze"]
                       #:width [width 1024]
                       #:height [height 768]
                       #:devtools? [devtools? #f]
+                      #:raw-keys? [raw-keys? #f]
                       #:appearance [appearance 'system]
                       #:native-transport [native-transport #f]
                       #:before-close [before-close void]
@@ -1205,7 +1470,8 @@
                  (not configured-data-dir)
                  (box #f)
                  #f
-                 #f))
+                 #f
+                 '()))
   (define instance (GetModuleHandleW #f))
 
   ;; controller callback: retain controller, adopt CoreWebView2, Navigate,
@@ -1263,6 +1529,19 @@
                     (define page-theme (apply-page-theme! wv (win:webview-appearance wv)))
                     (when (eq? page-theme 'failed)
                       (log "initial WebView2 profile appearance failed; retaining native caption"))
+                    ;; glaze#284: raw-keys disables the browser accelerator
+                    ;; surface (accelerator keys, devtools shortcuts, default
+                    ;; context menus, built-in error page, password autosave,
+                    ;; general autofill) before the first navigation. Degrade,
+                    ;; never fail: an old runtime without Settings4 keeps the
+                    ;; browser behaviours and logs why.
+                    (when raw-keys?
+                      (define raw (apply-raw-keys! cwv))
+                      (when (eq? raw 'failed)
+                        (log "raw-keys settings failed; browser accelerators stay enabled"))
+                      (when (eq? raw 'unsupported)
+                        (log
+                         "raw-keys needs ICoreWebView2Settings4; browser accelerators stay enabled")))
                     ;; Size the WebView to the client area (put_Bounds = 6);
                     ;; without this the controller keeps default bounds.
                     (define rc (make-RECT 0 0 0 0))
@@ -1305,7 +1584,8 @@
                        native-transport
                        (lambda (js)
                          (unless (unbox (win:webview-closed?-box wv))
-                           (async-channel-put (win:webview-deliver-queue wv) js)))))
+                           (async-channel-put (win:webview-deliver-queue wv) js)
+                           (wake-native-pump!)))))
                     (define nav (cast (vtfn cwv 5) _fpointer (_fun _pointer _pointer -> _int32)))
                     (define nav-hr (call-with-wstr initial-url (lambda (p) (nav cwv p))))
                     (trace "Navigate hr=0x~x" (bitwise-and nav-hr #xffffffff))
@@ -1497,13 +1777,27 @@
 
   ;; Spawn a thread for the ongoing message pump. Deliveries ride the same
   ;; loop: PostWebMessageAsJson from the thread that services this window.
+  ;;
+  ;; The loop never sleeps a fixed interval. Idle, it waits for input, so an
+  ;; inbound bridge frame (a window message) wakes it at once; a delivery
+  ;; queued by a Racket thread posts WM_GLZ_PUMP_WAKE for the same reason.
+  ;; For half a second after bridge activity the loop instead sleeps one
+  ;; millisecond per iteration: the dispatcher and the route handler are
+  ;; Racket threads that only run while this thread is not waiting, and a
+  ;; native wait would hold the OS thread and cost one timeout per hop.
   (define (pump-loop)
     (define msg (malloc (ctype-sizeof _MSG) 'atomic))
+    (define last-bridge-activity (box (current-inexact-milliseconds)))
+    (set-box! win:pump-thread-id (GetCurrentThreadId))
+    (define (bridge-active!)
+      (set-box! last-bridge-activity (current-inexact-milliseconds)))
     (let loop ()
       (unless (unbox (win:webview-closed?-box wv))
-        (when (PeekMessageW msg #f 0 0 PM_REMOVE)
-          (TranslateMessage msg)
-          (DispatchMessageW msg))
+        (let drain-messages ()
+          (when (and (not (unbox (win:webview-closed?-box wv))) (PeekMessageW msg #f 0 0 PM_REMOVE))
+            (TranslateMessage msg)
+            (DispatchMessageW msg)
+            (drain-messages)))
         (when (and (unbox (win:webview-close-requested?-box wv))
                    (not (unbox (win:webview-closed?-box wv))))
           (with-handlers ([exn:fail? (lambda (e) ((current-glaze-error-reporter) e "webview:close"))])
@@ -1516,12 +1810,23 @@
         ;; The same discipline as WKWebView: never invoke the blocking
         ;; transport inbox from a COM callback stack.
         (when (and native-transport (not (unbox (win:webview-closed?-box wv))))
-          (for ([raw (in-list (native-transport-take-deferred! native-transport))]
+          (define batch (native-transport-take-deferred! native-transport))
+          (unless (null? batch)
+            (bridge-active!))
+          (for ([raw (in-list batch)]
                 #:break (unbox (win:webview-closed?-box wv)))
             (native-transport-message! native-transport raw)))
-        (drain-deliveries! wv)
-        (sleep 0.01)
-        (loop))))
+        (when (drain-deliveries! wv)
+          (bridge-active!))
+        (unless (unbox (win:webview-closed?-box wv))
+          (define idle-for (- (current-inexact-milliseconds) (unbox last-bridge-activity)))
+          (cond
+            ;; Right after activity: yield without sleeping so the thread
+            ;; hops that answer a frame finish in microseconds.
+            [(< idle-for 5) (sleep 0)]
+            [(< idle-for 500) (sleep 0.001)]
+            [else (MsgWaitForMultipleObjectsEx 0 #f 10 QS_ALLINPUT MWMO_INPUTAVAILABLE)])
+          (loop)))))
   (set-win:webview-thread! wv (thread pump-loop))
   wv)
 
@@ -1549,6 +1854,13 @@
                                      (set! destroyed?
                                            (or (not hwnd) (and DestroyWindow (DestroyWindow hwnd))))))
                      (when destroyed?
+                       ;; The window is gone; the HICONs it displayed were
+                       ;; ours (set-window-icon, glaze#280), and a window
+                       ;; never destroys icons it was handed.
+                       (for ([h (in-list (win:webview-icon-handles wv))])
+                         (when (and h DestroyIcon)
+                           (DestroyIcon h)))
+                       (set-win:webview-icon-handles! wv '())
                        (release-window-activity! wv)))))
    (lambda ()
      (dynamic-wind
@@ -1775,6 +2087,134 @@
 (define (focus! wv)
   (define hwnd (unbox (win:webview-hwnd-box wv)))
   (and hwnd SetForegroundWindow (SetForegroundWindow hwnd)))
+
+;; ---- window icon from a file (glaze#280) ----
+;; A dev run hosts the window inside racket.exe, so the title bar, taskbar
+;; and Alt-Tab carry Racket's icon (packaged exes fix this at build time:
+;; the class loads the exe's own icon group). WM_SETICON after creation
+;; installs the product's icon file on the running window — a window
+;; message, so like set-title! it is safe from any thread.
+(define WM_SETICON #x80)
+(define WM_GETICON #x7F)
+(define ICON_SMALL 0)
+(define ICON_BIG 1)
+(define LR_LOADFROMFILE #x10)
+(define SM_CXICON 11)
+(define SM_CYICON 12)
+(define SendMessageW
+  (get-ffi-obj "SendMessageW" user32 (_fun _pointer _uint _intptr _intptr -> _intptr) (lambda () #f)))
+(define DestroyIcon (get-ffi-obj "DestroyIcon" user32 (_fun _pointer -> _bool) (lambda () #f)))
+
+;; GDI+ (flat C API) decodes PNG/JPEG into an HICON; .ico files go through
+;; LoadImageW at the exact system icon sizes instead.
+(define gdiplus
+  (with-handlers ([exn:fail? (lambda (_) #f)])
+    (ffi-lib "gdiplus")))
+(define-cstruct _GdiplusStartupInput
+                ([GdiplusVersion _uint32] [DebugEventCallback _pointer]
+                                          [SuppressBackgroundThread _bool]
+                                          [SuppressExternalCodecs _bool]))
+(define GdiplusStartup
+  (and
+   gdiplus
+   (get-ffi-obj "GdiplusStartup" gdiplus (_fun _pointer _pointer _pointer -> _int32) (lambda () #f))))
+(define GdipCreateBitmapFromFile
+  (and gdiplus
+       (get-ffi-obj "GdipCreateBitmapFromFile"
+                    gdiplus
+                    (_fun _pointer _pointer -> _int32)
+                    (lambda () #f))))
+(define GdipCreateHICONFromBitmap
+  (and gdiplus
+       (get-ffi-obj "GdipCreateHICONFromBitmap"
+                    gdiplus
+                    (_fun _pointer _pointer -> _int32)
+                    (lambda () #f))))
+(define GdipDisposeImage
+  (and gdiplus (get-ffi-obj "GdipDisposeImage" gdiplus (_fun _pointer -> _int32) (lambda () #f))))
+(define gdiplus-started? (box #f))
+(define (ensure-gdiplus!)
+  (unless (unbox gdiplus-started?)
+    (when GdiplusStartup
+      (define input (make-GdiplusStartupInput 1 #f #f #f))
+      (define token (malloc _uintptr 'atomic))
+      (GdiplusStartup token input #f)
+      (set-box! gdiplus-started? #t))))
+
+(define (icon-metric fallback index)
+  (if GetSystemMetrics
+      (GetSystemMetrics index)
+      fallback))
+
+;; -> (values big-hicon small-hicon); either may be #f.
+(define (load-file-icons path)
+  (define ext
+    (and (path-get-extension path)
+         (string-downcase (bytes->string/latin-1 (path-get-extension path)))))
+  (cond
+    [(and LoadImageW ext (string=? ext ".ico"))
+     (call-with-wstr (path->string path)
+                     (lambda (p)
+                       (values (LoadImageW #f
+                                           p
+                                           IMAGE_ICON
+                                           (icon-metric 32 SM_CXICON)
+                                           (icon-metric 32 SM_CYICON)
+                                           LR_LOADFROMFILE)
+                               (LoadImageW #f
+                                           p
+                                           IMAGE_ICON
+                                           (icon-metric 16 SM_CXSMICON)
+                                           (icon-metric 16 SM_CYSMICON)
+                                           LR_LOADFROMFILE))))]
+    [(and GdipCreateBitmapFromFile GdipCreateHICONFromBitmap GdipDisposeImage)
+     (ensure-gdiplus!)
+     (call-with-wstr (path->string path)
+                     (lambda (p)
+                       (define bitmap-out (malloc _pointer 'atomic))
+                       (define status (GdipCreateBitmapFromFile p bitmap-out))
+                       (define bitmap (and (= status 0) (ptr-ref bitmap-out _pointer)))
+                       (cond
+                         [bitmap
+                          (define hicon-out (malloc _pointer 'atomic))
+                          (define hstatus (GdipCreateHICONFromBitmap bitmap hicon-out))
+                          (define hicon (and (= hstatus 0) (ptr-ref hicon-out _pointer)))
+                          (GdipDisposeImage bitmap)
+                          (values hicon #f)]
+                         [else (values #f #f)])))]
+    [else (values #f #f)]))
+
+;; Install the icon file on the window: WM_SETICON for ICON_BIG and
+;; ICON_SMALL (Windows scales the big image where no small handle exists).
+;; Handles are loaded without LR_SHARED, so they are owned by us, replaced
+;; on a re-set and destroyed on close.
+(define (set-window-icon wv icon-path)
+  (define hwnd (unbox (win:webview-hwnd-box wv)))
+  (cond
+    [(not (and hwnd SendMessageW)) #f]
+    [else
+     (define-values (big small)
+       (load-file-icons (if (string? icon-path)
+                            (string->path icon-path)
+                            icon-path)))
+     (cond
+       [(not big) #f]
+       [else
+        (for ([h (in-list (win:webview-icon-handles wv))])
+          (when (and h DestroyIcon)
+            (DestroyIcon h)))
+        (define use-small (or small big))
+        (set-win:webview-icon-handles! wv (list big use-small))
+        (SendMessageW hwnd WM_SETICON ICON_BIG (cast big _pointer _intptr))
+        (SendMessageW hwnd WM_SETICON ICON_SMALL (cast use-small _pointer _intptr))
+        #t])]))
+
+;; e2e readback: the per-window handles WM_GETICON reports, as integers.
+(define (win:read-window-icons wv)
+  (define hwnd (unbox (win:webview-hwnd-box wv)))
+  (and hwnd
+       SendMessageW
+       (cons (SendMessageW hwnd WM_GETICON ICON_BIG 0) (SendMessageW hwnd WM_GETICON ICON_SMALL 0))))
 
 ;; ---- menu bar ----
 ;; A Win32 HMENU attached with SetMenu; selections arrive as WM_COMMAND with

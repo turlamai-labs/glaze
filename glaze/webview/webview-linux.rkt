@@ -58,8 +58,11 @@
          screen-area
          focus!
          set-menu!
+         set-window-icon
          closed?
-         lin:webview?)
+         lin:webview?
+         lin:window-icon-set?
+         lin:inject-key)
 
 ;; Racket's ffi-lib misses the Debian/Ubuntu multiarch dirs on some hosts
 ;; (dlopen wrapper search path), so try the bare soname first and then
@@ -81,6 +84,67 @@
 
 (define (maybe-bind lib name type)
   (and lib (get-ffi-obj name lib type (lambda () #f))))
+
+;; ---- raw-keys acceptance injection (glaze#284) ----
+;; XTest fake key events go to the display this process talks to (the
+;; Xvfb display of an e2e run) and reach the X-focused window; WebKitGTK
+;; turns them into DOM keydown like real keyboard input, while raw-keys
+;; holds any browser action off. An Xvfb display has no window manager,
+;; so before faking anything the injection points XSetInputFocus at the
+;; window's own X window — without a WM nothing else ever would. The
+;; display handle is cached for the process lifetime.
+(define x11-lib (try-ffi-lib "X11" '("6")))
+(define xtst-lib (try-ffi-lib "Xtst" '("6")))
+(define gdk-lib (try-ffi-lib "gdk-3" '("0")))
+(define XOpenDisplay (maybe-bind x11-lib "XOpenDisplay" (_fun _pointer -> _pointer)))
+(define XKeysymToKeycode (maybe-bind x11-lib "XKeysymToKeycode" (_fun _pointer _ulong -> _int)))
+(define XSync (maybe-bind x11-lib "XSync" (_fun _pointer _bool -> _void)))
+(define XTestFakeKeyEvent
+  (maybe-bind xtst-lib "XTestFakeKeyEvent" (_fun _pointer _int _bool _long -> _int)))
+(define XSetInputFocus (maybe-bind x11-lib "XSetInputFocus" (_fun _pointer _ulong _int _int -> _int)))
+(define gtk_widget_get_window
+  (maybe-bind gtk-lib "gtk_widget_get_window" (_fun _pointer -> _pointer)))
+(define gdk_x11_window_get_xid
+  (maybe-bind gdk-lib "gdk_x11_window_get_xid" (_fun _pointer -> _ulong)))
+(define inject-display (box #f))
+(define XK_Alt_L #xFFE9)
+
+;; Logical key -> X key symbol.
+(define (lin:keysym key)
+  (case key
+    [(a) #x61]
+    [(r) #x72]
+    [(f5) #xFFC2]
+    [else (raise-argument-error 'lin:inject-key "(a r f5)" key)]))
+
+(define (lin:inject-key wv key #:alt [alt? #f])
+  (when (and XOpenDisplay XTestFakeKeyEvent)
+    (define dpy
+      (or (unbox inject-display)
+          (let ([d (XOpenDisplay #f)])
+            (set-box! inject-display d)
+            d)))
+    (when dpy
+      ;; No WM under Xvfb: aim the X server's keyboard focus at this
+      ;; window's X window, then fake the sequence. X11-only: on a
+      ;; GdkWayland session gdk_x11_window_get_xid asserts and returns 0,
+      ;; so skip the focus hop and let the events drop rather than aiming
+      ;; at None (acceptance hosts run Xvfb with GDK_BACKEND=x11).
+      (define xwin
+        (and gtk_widget_get_window
+             gdk_x11_window_get_xid
+             (gdk_x11_window_get_xid (gtk_widget_get_window (lin:webview-window wv)))))
+      (when (and xwin (positive? xwin))
+        (XSetInputFocus dpy xwin 1 0)) ; RevertToPointerRoot, CurrentTime
+      (define keycode (XKeysymToKeycode dpy (lin:keysym key)))
+      (define altcode (XKeysymToKeycode dpy XK_Alt_L))
+      (when (and alt? (> altcode 0))
+        (XTestFakeKeyEvent dpy altcode #t 0))
+      (XTestFakeKeyEvent dpy keycode #t 0)
+      (XTestFakeKeyEvent dpy keycode #f 0)
+      (when (and alt? (> altcode 0))
+        (XTestFakeKeyEvent dpy altcode #f 0))
+      (XSync dpy #f))))
 
 (define gtk_init (maybe-bind gtk-lib "gtk_init" (_fun _pointer _pointer -> _void)))
 (define gtk_window_new (maybe-bind gtk-lib "gtk_window_new" (_fun _int -> _pointer)))
@@ -507,6 +571,7 @@
                       #:width [width 1024]
                       #:height [height 768]
                       #:devtools? [devtools? #f]
+                      #:raw-keys? [raw-keys? #f]
                       #:appearance [appearance 'system]
                       #:native-transport [native-transport #f]
                       #:on-close [on-close (lambda () (void))])
@@ -574,26 +639,54 @@
   (gtk_window_set_default_size window width height)
   ;; Native transport: a dedicated user content manager carries the glz1
   ;; script message handler, and the webview must be created WITH it
-  ;; (post-hoc attachment is not a WebKitGTK API).
+  ;; (post-hoc attachment is not a WebKitGTK API). glaze#284: raw-keys rides
+  ;; the same manager — a capture-phase preventDefault on the DOM
+  ;; 'contextmenu' event suppresses the default WebKitGTK menu (WebKit only
+  ;; builds it when the event is not cancelled), and a bare WebKitGTK has
+  ;; no built-in browser accelerator keys (no find bar, no print dialog,
+  ;; no reload binding); keys reach the page unmodified, so raw-keys needs
+  ;; no key-event interception here. Degrade on old runtimes: log and keep
+  ;; the default menu rather than failing the window.
+  (define raw-keys-supported?
+    (and webkit_web_view_new_with_user_content_manager
+         webkit_user_content_manager_new
+         webkit_user_script_new
+         webkit_user_content_manager_add_script))
+  (when (and raw-keys? (not raw-keys-supported?))
+    (fprintf
+     (current-error-port)
+     "[glaze-linux-webview] raw-keys menu suppression needs WebKitGTK user-script APIs which are unavailable; the default context menu stays\n"))
   (define ucm #f)
   (define webview
-    (if native-transport
+    (if (or native-transport (and raw-keys? raw-keys-supported?))
         (let ()
           (set! ucm (webkit_user_content_manager_new))
-          (webkit_user_content_manager_register_script_message_handler ucm "glz1")
-          ;; The bootstrap must be injected at document start (WKUserScript /
-          ;; AddScriptToExecuteOnDocumentCreated equivalents live here on
-          ;; this platform; without it __glz1 is missing and the page never
-          ;; posts a single message).
-          (define user-script
-            (webkit_user_script_new native-bootstrap-js
-                                    0 ; WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START
-                                    2 ; WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES
-                                    #f
-                                    #f))
-          (webkit_user_content_manager_add_script ucm user-script)
-          (when webkit_user_script_unref
-            (webkit_user_script_unref user-script))
+          (when raw-keys?
+            (define raw-script
+              (webkit_user_script_new
+               "document.addEventListener('contextmenu', function (e) { e.preventDefault(); }, true);"
+               0 ; WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START
+               2 ; WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES
+               #f
+               #f))
+            (webkit_user_content_manager_add_script ucm raw-script)
+            (when webkit_user_script_unref
+              (webkit_user_script_unref raw-script)))
+          (when native-transport
+            (webkit_user_content_manager_register_script_message_handler ucm "glz1")
+            ;; The bootstrap must be injected at document start (WKUserScript /
+            ;; AddScriptToExecuteOnDocumentCreated equivalents live here on
+            ;; this platform; without it __glz1 is missing and the page never
+            ;; posts a single message).
+            (define web-script
+              (webkit_user_script_new native-bootstrap-js
+                                      0 ; WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START
+                                      2 ; WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES
+                                      #f
+                                      #f))
+            (webkit_user_content_manager_add_script ucm web-script)
+            (when webkit_user_script_unref
+              (webkit_user_script_unref web-script)))
           (webkit_web_view_new_with_user_content_manager ucm))
         (webkit_web_view_new)))
   ;; Acceptance-only escape hatch (glaze#143): synthetic-click media
@@ -706,8 +799,6 @@
 ;; Window capture via GDK: gdk_pixbuf_get_from_window on the window's
 ;; GdkWindow, copy pixels, then encode PNG outside GLib.
 (define gdk-pixbuf-lib (try-ffi-lib "gdk_pixbuf-2.0" '("0")))
-(define gtk_widget_get_window
-  (maybe-bind gtk-lib "gtk_widget_get_window" (_fun _pointer -> _pointer)))
 ;; gdk_pixbuf_get_from_window lives in libgdk-3 (exported via libgtk-3),
 ;; NOT in libgdk_pixbuf; savev lives in libgdk_pixbuf. width/height must be
 ;; the real window size — passing -1 (as on macOS CGRectNull) returns NULL.
@@ -797,7 +888,6 @@
   (maybe-bind gtk-lib "gtk_window_unfullscreen" (_fun _pointer -> _void)))
 (define gtk_window_maximize (maybe-bind gtk-lib "gtk_window_maximize" (_fun _pointer -> _void)))
 (define gtk_window_unmaximize (maybe-bind gtk-lib "gtk_window_unmaximize" (_fun _pointer -> _void)))
-(define gdk-lib (try-ffi-lib "gdk-3" '("0")))
 (define gdk_screen_get_default (maybe-bind gdk-lib "gdk_screen_get_default" (_fun -> _pointer)))
 (define gdk_screen_get_width (maybe-bind gdk-lib "gdk_screen_get_width" (_fun _pointer -> _int)))
 (define gdk_screen_get_height (maybe-bind gdk-lib "gdk_screen_get_height" (_fun _pointer -> _int)))
@@ -820,6 +910,32 @@
        (begin
          (async-channel-put (lin:webview-deliver-queue wv) (cons 'eval script))
          #t)))
+
+;; glaze#280: window icon from an image file. GdkPixbuf decodes PNG/JPEG/ICO
+;; and gtk_window_set_icon installs it on the title bar, taskbar and Alt-Tab.
+;; The GError** slot stays NULL: a failure surfaces as a NULL pixbuf.
+(define gdk_pixbuf_new_from_file
+  (maybe-bind gdk-pixbuf-lib "gdk_pixbuf_new_from_file" (_fun _string _pointer -> _pointer)))
+(define gtk_window_set_icon
+  (maybe-bind gtk-lib "gtk_window_set_icon" (_fun _pointer _pointer -> _void)))
+(define gtk_window_get_icon (maybe-bind gtk-lib "gtk_window_get_icon" (_fun _pointer -> _pointer)))
+
+(define (set-window-icon wv icon-path)
+  (and gtk_window_set_icon
+       gdk_pixbuf_new_from_file
+       (let ([pixbuf (gdk_pixbuf_new_from_file (if (string? icon-path)
+                                                   icon-path
+                                                   (path->string icon-path))
+                                               #f)])
+         (and pixbuf
+              (begin0 #t
+                (gtk_window_set_icon (lin:webview-window wv) pixbuf)
+                ;; gtk_window_set_icon keeps its own reference.
+                (g_object_unref pixbuf))))))
+
+;; e2e readback: whether the window currently carries an icon.
+(define (lin:window-icon-set? wv)
+  (and gtk_window_get_icon (gtk_window_get_icon (lin:webview-window wv)) #t))
 
 (define (set-size! wv width height)
   ((or gtk_window_resize gtk_window_set_default_size) (lin:webview-window wv) width height))

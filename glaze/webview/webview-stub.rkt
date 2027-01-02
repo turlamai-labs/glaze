@@ -21,6 +21,7 @@
          screen-area
          focus!
          set-menu!
+         set-window-icon
          closed?)
 
 (define (supported?)
@@ -31,6 +32,7 @@
                       #:width [width 1024]
                       #:height [height 768]
                       #:devtools? [devtools? #f]
+                      #:raw-keys? [raw-keys? #f]
                       #:appearance [appearance 'system]
                       #:native-transport [native-transport #f]
                       #:on-close [on-close (lambda () (void))])
@@ -57,6 +59,8 @@
 (define (eval-js! h script)
   #f)
 
+(define (set-window-icon h icon-path)
+  #f)
 (define (set-title! h t)
   (void))
 (define (set-size! h w height)

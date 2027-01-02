@@ -82,30 +82,9 @@ Glaze 在真正的桌面窗口中嵌入各平台系统 WebView，使用 Racket �
 | 全平台 | [Racket](https://racket-lang.org/) 9.0 或更高版本，CS 运行时（包含 `raco`） |
 | Windows | Microsoft Edge WebView2 Runtime（Evergreen）。Glaze 已自带 `WebView2Loader.dll`；若启动提示运行时不可用，请安装或修复 WebView2 Runtime。 |
 | macOS | WKWebView 随 macOS 自带；需要在已登录的图形桌面会话中运行。 |
-| Linux | GTK 3 + WebKitGTK（当前 Debian/Ubuntu 通常是 `libwebkit2gtk-4.1-0`）以及图形桌面会话/Xvfb。 |
+| Linux | GTK 3 + WebKitGTK（当前 Debian/Ubuntu 为 `libwebkit2gtk-4.1-0`，其他发行版用等价包名）以及图形桌面会话/Xvfb。 |
 
 如果原生后端初始化失败，Glaze 会保留底层错误，并紧接着给出对应平台的安装命令或官方下载地址。交互式桌面程序还会尝试弹出系统错误对话框显示同一份诊断信息——这对 Windows `raco exe --gui` 打包出的无控制台程序尤其重要。CI 会自动禁用错误弹框；也可以通过 `GLAZE_NO_STARTUP_DIALOG=1` 显式关闭。
-
-Windows 示例：
-
-```text
-Windows requires Microsoft Edge WebView2 Runtime (Evergreen).
-winget install --id Microsoft.EdgeWebView2Runtime -e
-https://developer.microsoft.com/microsoft-edge/webview2/#download-section
-```
-
-Linux 示例：
-
-```bash
-# Debian / Ubuntu
-sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0
-
-# Fedora
-sudo dnf install gtk3 webkit2gtk4.1
-
-# Arch
-sudo pacman -S gtk3 webkit2gtk-4.1
-```
 
 ## 快速开始
 
@@ -132,7 +111,7 @@ racket main.rkt
 raco glaze dev
 ```
 
-会打开原生桌面窗口：脚手架默认使用 HTTP 适配器，也可显式启用原生 GLZ1。依赖缺失时会提示修复，不会退回系统浏览器。
+会打开原生桌面窗口：默认使用 HTTP 适配器，也可显式选择原生 GLZ1。WebView 运行时缺失时给出修复指引，绝不回退浏览器。
 
 **下一步：** 按照[完整入门教程](docs/getting-started.zh-CN.md)添加类型化 Racket 路由、JS 调用、schema 基线和原生验证，再构建应用。
 
@@ -146,35 +125,37 @@ raco glaze dev
 ## CLI 命令
 
 ```bash
-raco glaze init <name>   # 创建原生 Glaze 桌面项目
-raco glaze inspect --json # 读取项目、编辑点与验证契约
-raco glaze doctor --json  # 检查包与原生 WebView 就绪状态
+raco glaze init <name>       # 创建原生 Glaze 桌面项目，自带 CI、
+                             # 发布工作流与签名更新脚手架
+raco glaze inspect --json    # 读取项目、编辑点与验证契约
+raco glaze doctor --json     # 检查包与原生 WebView 就绪状态
+raco glaze doctor --release  # 发布门禁：套件完整，更新信任根已 pin
 raco glaze compliance --json # 生成 SBOM、第三方声明并审计许可证
-raco glaze support-bundle  # 收集脱敏诊断 ZIP 用于问题反馈
+raco glaze support-bundle    # 收集脱敏诊断 ZIP 用于问题反馈
 raco glaze acceptance --json # 产出有界的 headless 验收证据
 raco glaze matrix <report>... # 将各平台验收报告聚合为矩阵
 raco glaze check-release-version # 打 tag 前预检发布版本一致性
 raco glaze verify-release-assets <manifest> <dir> <pubkey> --base-url URL # 发布前离线校验签名更新资产
-raco glaze schema write   # 有意变更 API 时写入基线
+raco glaze schema write      # 有意变更 API 时写入基线
 raco glaze schema check --json # 检查 API 兼容性
-raco glaze dev           # 运行当前项目的原生桌面应用
-raco glaze verify        # 断言 title/URL 并捕获原生窗口截图
-raco glaze measure size  # 对照预算报告打包产物体积
-raco glaze measure startup # 启动打包产物并要求存活
-raco glaze build         # 构建可分发包（exe + 内置资源）
-raco glaze clean --dry-run # 安全清理构建产物（dist；--out DIR --compiled）
-raco glaze install <rev> # 将 glaze 包固定到某个 revision 并 link
-raco glaze updater-keygen # 生成 Ed25519 更新签名密钥对
-raco glaze update-sign    # 签名更新制品
-raco glaze update-verify  # 校验更新制品签名
-raco glaze manifest-sign  # 校验并签名更新清单
-raco glaze manifest-verify # 校验已签名更新清单
-raco glaze help          # 显示帮助
+raco glaze dev               # 运行当前项目的原生桌面应用
+raco glaze verify            # 断言 title/URL 并捕获原生窗口截图
+raco glaze measure size      # 对照预算报告打包产物体积
+raco glaze measure startup   # 启动打包产物并要求存活
+raco glaze build             # 构建可分发包（exe + 内置资源）
+raco glaze clean --dry-run   # 安全清理构建产物（dist；--out DIR --compiled）
+raco glaze install <rev>     # 将 glaze 包固定到某个 revision 并 link
+raco glaze updater-keygen    # 生成 Ed25519 更新签名密钥对
+raco glaze update-sign       # 签名更新制品
+raco glaze update-verify     # 校验更新制品签名
+raco glaze manifest-sign     # 校验并签名更新清单
+raco glaze manifest-verify   # 校验已签名更新清单
+raco glaze help              # 显示帮助
 ```
 
-`init` 同时生成 `AGENTS.md` 与可直接运行的 `verify.rkt`：Agent 能先读取机器可读的项目地图与诊断结果，再以真实原生窗口的 title、URL、PNG 截图和退出码验收修改。详见 [Agent-native 工作流](docs/agent-native.md)。
-
 Glaze **不提供浏览器模式的 `dev` / `serve` 命令**。开发和发布走同一条 Native WebView 路径，这样依赖缺失或原生后端故障会在开发阶段立即暴露，而不是被 browser fallback 隐藏。
+
+`init` 同时生成 `AGENTS.md`、`glaze.rktd`、确定性 `glaze-schema.json` 与可直接运行的 `verify.rkt`：为编码 Agent 提供明确的编辑边界、机器可读的检查/诊断、经评审的应用 API 契约，以及带有效退出码的原生窗口证据。详见 [Agent-native 工作流](docs/agent-native.md)。
 
 ### 应用 schema 契约
 
@@ -190,7 +171,7 @@ Glaze **不提供浏览器模式的 `dev` / `serve` 命令**。开发和发布�
 
 ### `build`
 
-把 Glaze 项目打包为平台分发产物（`raco exe` + `raco distribute`），前端资源随可执行文件一起分发。Windows GUI 构建使用 `raco exe --gui`；macOS 产出标准 `.app` bundle。
+把 Glaze 项目打包为平台分发产物（`raco exe` + `raco distribute`），前端资源随可执行文件一起分发。macOS 产出标准 `.app` bundle，`--version` 会写入 `Info.plist`。
 
 ```bash
 raco glaze build --name myapp
@@ -198,7 +179,7 @@ raco glaze build --name myapp --version 1.2.0 \
   --publisher "Acme Inc" --identifier com.acme.myapp --installer
 ```
 
-选项：`--name`、`--version`、`--publisher`、`--identifier`、`--icon <.ico/.icns>`、`--entry <path>`（默认 `main.rkt`）、`--out <dir>`（默认 `dist`）、`--embed-dlls`（Windows：单文件 exe）、`--installer`、签名相关 `--sign <id>`、`--entitlements <plist>`、`--no-hardened-runtime`、`--notarize <profile>`、`--timestamp-url <url>`、深链 `--url-scheme <name>`（可重复）、`--dmg-background <.png>`，以及 Windows 向导素材 `--installer-license <.rtf>`、`--installer-banner <.bmp>`、`--installer-dialog <.bmp>`。不同版本必须保持 `--identifier` 不变；Glaze 会用它派生稳定的 WiX `UpgradeCode` 和 NSIS 卸载注册表标识。如果早先的版本来自另一个安装器家族（标识不同，或用的是上一代打包栈），用 `--replace-upgrade-code <guid>`（可重复）传入它的 MSI `UpgradeCode`：安装 MSI 时会先卸载那个产品，而不是留下两条共用同一目录的安装记录。
+选项：`--name`、`--version`、`--publisher`、`--identifier`、`--icon <.ico/.icns>`、`--entry <path>`（默认 `main.rkt`）、`--out <dir>`（默认 `dist`）、`--embed-dlls`（Windows：单文件 exe）、`--cli <path>`（agent CLI 入口，打成 `<name>-cli` 放在应用旁边，随每个安装包一起交付）、`--installer`、签名相关 `--sign <id>`、`--entitlements <plist>`、`--no-hardened-runtime`、`--notarize <profile>`、`--timestamp-url <url>`、深链 `--url-scheme <name>`（可重复）、`--dmg-background <.png>`，以及 Windows 向导素材 `--installer-license <.rtf>`、`--installer-banner <.bmp>`、`--installer-dialog <.bmp>`。不同版本必须保持 `--identifier` 不变；Glaze 会用它派生稳定的 WiX `UpgradeCode` 和 NSIS 卸载注册表标识。如果早先的版本来自另一个安装器家族（标识不同，或用的是上一代打包栈），用 `--replace-upgrade-code <guid>`（可重复）传入它的 MSI `UpgradeCode`：安装 MSI 时会先卸载那个产品，而不是留下两条共用同一目录的安装记录。
 
 > installer 步骤探测原生打包工具链（Windows：WiX / NSIS；macOS：`create-dmg` / `hdiutil`；Linux：`dpkg-deb` / `rpmbuild` / `appimagetool` / `linuxdeploy`），缺失时**优雅降级**为 `.zip` / `.tar.gz` 并响亮告警指明该装什么。Linux 上所有可用格式都从同一棵 FHS 暂存树产出——`/usr/lib/<app>` 载荷、`/usr/bin/<app>` 包装器、`.desktop` 入口与 hicolor 图标——因此 deb、rpm 与 AppImage 载荷完全一致；没有图标的项目也会得到一个有效的生成占位图标。这里降级的是**分发格式**，不是应用 UI；应用启动本身没有浏览器 fallback。
 
@@ -271,34 +252,41 @@ raco glaze manifest-verify --manifest manifest.signed.json \
 
 ## 项目结构
 
-`raco glaze init myapp` 生成的项目目录：
+新建的 Glaze 项目长这样：
 
 ```text
 myapp/
-├── main.rkt           # 导出 api，在 module+ main 中启动
-├── glaze.rktd         # schema 模块、绑定与基线路径
-├── glaze-schema.json  # 版本化 API 基线，需提交版本控制
-├── AGENTS.md          # Agent 编辑和验收边界
-├── verify.rkt         # 原生窗口 title/URL/PNG 验证
+├── main.rkt          # 导出 API 与原生入口
+├── glaze.rktd        # schema 模块/绑定/基线配置
+├── glaze-schema.json # 经评审的确定性 GLZ1/Keel 契约
+├── AGENTS.md         # 本地 Agent 契约
+├── verify.rkt        # 原生窗口验收检查
 └── public/
-    └── index.html     # HTML/CSS/JS 前端
+    └── index.html    # 前端
 ```
 
-`main.rkt` 导出 `api` 路由列表，并在 `module+ main` 中启动，避免 schema 检查意外打开窗口：
+`raco glaze init` 生成一个导入安全的 API 模块，其 `module+ main` 子模块是
+原生窗口入口。`racket main.rkt`、`raco glaze dev` 与打包后的包装器走同一条
+应用路径，而 schema 工具可以只加载 `api` 而不启动应用：
 
 ```racket
 #lang racket/base
-(require racket/runtime-path glaze)
+
+(require racket/runtime-path
+         glaze)
+
 (define-runtime-path public "public")
+
 (define api '())
 (provide api)
+
 (module+ main
   (run-app #:public-dir public
            #:api api
            #:title "myapp"))
 ```
 
-从这里加入 `define-api-routes`、通过 `glaze.api.*` 调用并更新 schema 的完整流程，请参考[入门教程](docs/getting-started.zh-CN.md)。
+`run-app` 启动本地 HTTP 应用服务器、打开原生 WebView 窗口，窗口关闭时停掉服务器。原生后端失败是致命错误，并附带依赖指引。
 
 ## 仓库结构
 
@@ -323,7 +311,9 @@ glaze/                # 仓库根 = `glaze` 包（info.rkt）
 ```racket
 (run-app #:public-dir "public"
          #:api (list (GET "api/ping" ...))
-         #:capability main-capability)
+         #:capability main-capability
+         #:app-id "com.example.myapp"
+         #:window-state #t)
 ;; 窗口关闭 -> server 停止 -> (values 'webview shutdown)
 ```
 
@@ -332,6 +322,12 @@ glaze/                # 仓库根 = `glaze` 包（info.rkt）
 ### `start-server` / `start-dev-server`
 
 启动本地 HTTP 服务器：静态文件 + SPA 回退 + 可选 JSON API 路由。`start-dev-server` 只是底层 server API 的兼容别名，不代表另一套浏览器 UI 模式。
+
+```racket
+(start-server #:port 8080
+              #:public-dir "public"
+              #:api (list (GET "api/ping" (lambda (req) (hasheq 'pong #t)))))
+```
 
 ### `open-browser`
 
@@ -350,18 +346,23 @@ glaze/                # 仓库根 = `glaze` 包（info.rkt）
 
 (GET  "api/ping"            (lambda (req) (hasheq 'pong #t)))
 (POST "api/items/:id/bump"  (lambda (req id) (hasheq 'id id 'bumped #t)))
+(POST "api/echo"            (lambda (req)
+                               (define body (request-json-body req))
+                               (hasheq 'echo body)))
 ```
 
-`define-api-routes` 一处声明同时产生 Racket procedure、validated route 和 `/glaze/api.js` 中的 JS client entry。
+- Handler 接收请求与捕获的 `:params`；返回 jsexpr（自动包成 JSON 200）或完整响应。
+- `request-json-body` 解析 JSON 正文 —— Racket jsexpr 把 JSON 对象键解析为 **symbol**（`(hash-ref body 'delta)`）。
+- Handler 抛错会变成 500 JSON 错误，绝不会断开连接。
+- 未匹配的请求回落到静态文件（SPA `index.html` 兜底）。
 
 ### 运行时 capability 与资源范围
 
 Capability 是显式启用、默认拒绝的安全边界。一旦向 `run-app` 传入
 `#:capability`，每条 API 路由都必须声明 `#:permission`；未声明或未授权的
-路由直接返回 403，handler 不会执行。HTTP 适配器下，`run-app` 默认启用 API
-token（`#:api-token #t`）并通过一次性 bootstrap URL 绑定到 WebView；
-`#:api-token #f` 是显式关闭，且不能与 `#:capability` 同时使用。原生 GLZ1
-模式无需向页面暴露 token，但仍执行 capability 权限检查。
+路由直接返回 403，handler 不会执行。`run-app` 默认用生成的 token 保护 API
+（`#:api-token #t`）；`#:api-token #f` 是显式关闭，且传入 `#:capability`
+时必须有非空 token。原生窗口通过一次性 bootstrap URL 获取 token。
 
 ```racket
 (define main-capability
@@ -593,6 +594,17 @@ XWayland 会话可用；没有 X 的 Wayland 会话注册会返回失败而不�
 `log:write` 与 `log:read` 门禁。前端写入记录自带来源与 capability ID——
 页面无法伪造后端日志行——并与后端记录一样遵守 logger 的最低级别。
 
+### 类型化路由，一处声明 —— `define-api-routes`
+
+```racket
+(define-api-routes api
+  [(POST "api/counter/bump")
+   (bump [delta exact-nonnegative-integer? 1])
+   (hasheq 'count (add1 delta))])
+```
+
+一处声明同时定义 Racket procedure、经校验的 HTTP 路由，以及 `/glaze/api.js` 暴露的 JS client entry。
+
 ### 后端 → 前端推送（SSE）
 
 ```racket
@@ -601,18 +613,22 @@ XWayland 会话可用；没有 X 的 Wayland 会话注册会返回失败而不�
 (bus-broadcast! bus 'count-changed (hasheq 'count 42))
 ```
 
+```js
+glaze.on('count-changed', s => render(s.count));
+```
+
 SSE 与嵌入式 WebView 前端共享同一个本地 origin。
 
 ### 安全
 
 - 仅服务 Host 为 `127.0.0.1` / `localhost` / `[::1]` 的请求；
-- 参数问题返回 400 JSON，handler 异常返回 500 JSON；
-- `#:api-token`（默认 `#t`）保护 API 路由与 SSE；`#:api-token #f` 为显式关闭，且不能与 `#:capability` 同时使用；
-- 可选 `#:capability` 启用默认拒绝的路由权限，并可限制文件根目录、命令与参数；
-- 应用窗口通过一次性的 token bootstrap URL 获取 HttpOnly cookie。
+- API handler 参数错误返回 400 JSON；handler 异常返回 500 JSON，并送达 `run-app` 的 `#:on-error` 钩子；
+- `#:api-token`（默认 `#t`）保护 API 路由与 SSE；`#:api-token #f` 为显式关闭，且不能与 `#:capability` 同时使用。原生应用窗口用一次性 bootstrap URL 换取 HttpOnly cookie；程序化客户端使用 `X-Glaze-Token`；
+- 可选 `#:capability` 启用默认拒绝的运行时授权。路由权限可不带范围、按路径范围或按命令/参数范围声明；被拒绝的 handler 永不执行；
+- 更新检查由应用经签名的 `fetch-update-manifest` / `select-update` / `download-update` 流程自行负责；无签名的 `check-update` 路径已在 0.19.0 移除；
 - 疑似漏洞请通过 [SECURITY.md](SECURITY.md) 私下报告；该文件记录了信任模型、安全敏感模块与不在范围内的内容。
 
-## 系统集成
+## 系统集成（`glaze/sys`）
 
 ```racket
 (require glaze/sys)
@@ -653,21 +669,28 @@ SSE 与嵌入式 WebView 前端共享同一个本地 origin。
 
 ## 系统托盘
 
-系统托盘是**可选能力**。tray backend 缺失时可以退化为 inert stub；这和主 WebView 必须成功启动是两种不同的产品语义。
+Glaze 提供跨平台系统托盘：
 
-- Windows：`Shell_NotifyIconW`
-- macOS：`NSStatusItem` / `NSMenu`
-- Linux：`libayatana-appindicator` + GTK
-
-`make-tray #:on-event` 在用户左键点击图标时收到 `'click`（Windows、Linux）和 `'double-click`（Windows）；右键弹菜单不上报事件。回调运行在托盘自己的消息循环线程上，不要阻塞；回调抛错会被记录并吞掉，不会杀掉托盘。macOS 点击直接弹菜单，暂不上报事件。Windows 下 Explorer 重启后图标会自动恢复。
+- **Windows** —— `Shell_NotifyIconW`
+- **macOS** —— `NSStatusItem` / `NSMenu`
+- **Linux** —— `libayatana-appindicator` + `libgtk-3`
 
 ```racket
-(make-tray #:tooltip "我的应用"
-           #:menu (list (make-menu-item "显示" #:action show-window)
-                        (menu-separator)
-                        (make-menu-item "退出" #:action (lambda () (app-quit!))))
-           #:on-event (lambda (event) (when (eq? event 'click) (show-window))))
+(require glaze)
+
+(define t
+  (make-tray
+   #:tooltip "我的应用"
+   #:menu (list (make-menu-item "显示" #:action show-window)
+                (menu-separator)
+                (make-menu-item "退出"  #:action (lambda () (app-quit!))))
+   #:on-event (lambda (event)
+                (when (eq? event 'click) (show-window)))))
 ```
+
+`#:on-event` 在用户左键点击图标时收到 `'click`（Windows、Linux）和 `'double-click`（Windows）；右键弹菜单不上报事件。回调运行在托盘自己的消息循环线程上，不要阻塞；回调抛错会被记录并吞掉。macOS 点击直接弹菜单，不上报事件。Windows 下 Explorer 重启后图标会自动恢复。
+
+托盘是可选集成。后端不可用时可退化为 inert stub；这与主 WebView 必须成功启动是有意不同的两种语义。
 
 ## 应用平台 API
 
@@ -699,8 +722,8 @@ SSE 与嵌入式 WebView 前端共享同一个本地 origin。
 |---|---|
 | [`examples/taskboard/`](examples/taskboard/) | **产品级完整示例（推荐先跑）** —— 类型化路由、持久化 store、SSE、测试与真窗口验收 |
 | [`examples/showcase/`](examples/showcase/) | 综合演示 —— 全部能力在一个原生窗口里 |
-| [`examples/hello/`](examples/hello/) | 最小原生应用 |
-| [`examples/counter/`](examples/counter/) | JS↔Racket 桥接 |
+| [`examples/hello/`](examples/hello/) | 最小原生应用 —— 8 行 `run-app` |
+| [`examples/counter/`](examples/counter/) | JS↔Racket 桥接 —— `fetch` 调用 Racket 状态 |
 | [`examples/webview-demo.rkt`](examples/webview-demo.rkt) | 跨平台 Native WebView 生命周期 |
 | [`examples/agent-verify.rkt`](examples/agent-verify.rkt) | 无人值守断言页面状态 + 截图 |
 | [`examples/tray-demo.rkt`](examples/tray-demo.rkt) | 跨平台系统托盘 |
@@ -740,4 +763,6 @@ CI 在三大平台跑两者，并用 `package` job 构建、校验安装器。�
 
 ## License
 
-MIT License。
+基于 [MIT License](LICENSE) 授权。
+
+中文入门：[完整中文入门](docs/getting-started.zh-CN.md)；英文教程见 [Getting started](docs/getting-started.md)。

@@ -79,11 +79,14 @@
          screen-area
          focus!
          set-menu!
+         set-window-icon
          closed?
          mac:webview?
+         mac:dock-icon-set?
          mac:webview-window
          mac:webview-webview
-         mac:webview-thread)
+         mac:webview-thread
+         mac:inject-key)
 
 ;; WKWebView lives in WebKit.framework, which is not linked into the plain
 ;; racket process — load it once up front so import-class resolves.
@@ -103,6 +106,7 @@
 (import-class NSString
               NSNull
               NSApplication
+              NSImage
               NSProcessInfo
               NSMenu
               NSMenuItem
@@ -470,6 +474,50 @@
 (define NSModControl 262144) ; 1 << 18
 (define NSModShift 131072) ; 1 << 17
 
+;; ---- raw-keys acceptance injection (glaze#284) ----
+;; CGEventCreateKeyboardEvent + CGEventPostToPid: the synthesized key
+;; enters this process's own event stream (pid-directed, never the
+;; global HID tap an e2e run on a user's Mac must not touch), so AppKit
+;; and WebCore map the virtual key code through the genuine keyboard
+;; pipeline — the DOM keydown carries the right code and altKey while
+;; raw-keys holds the browser action off. Function keys carry the
+;; SecondaryFn flag real ones do.
+(define CGEventCreateKeyboardEvent
+  (and coregraphics
+       (get-ffi-obj "CGEventCreateKeyboardEvent"
+                    coregraphics
+                    (_fun _pointer _uint _bool -> _pointer)
+                    (lambda () #f))))
+(define CGEventSetFlags
+  (and coregraphics
+       (get-ffi-obj "CGEventSetFlags" coregraphics (_fun _pointer _uint64 -> _void) (lambda () #f))))
+(define CGEventPostToPid
+  (and coregraphics
+       (get-ffi-obj "CGEventPostToPid" coregraphics (_fun _int32 _pointer -> _void) (lambda () #f))))
+;; CGEvent is a CF type: released with CFRelease, not a CGEventRelease.
+(define CFRelease (get-ffi-obj "CFRelease" #f (_fun _pointer -> _void) (lambda () #f)))
+(define getpid (get-ffi-obj "getpid" #f (_fun -> _int32) (lambda () #f)))
+(define kCGEventFlagMaskAlternate #x80000) ; 1 << 19
+(define kCGEventFlagMaskSecondaryFn #x800000) ; 1 << 23
+
+;; Logical key -> macOS virtual key code (CoreServices Events.h).
+(define (mac:virtual-keycode key)
+  (case key
+    [(a) 0]
+    [(z) 6]
+    [(r) 15]
+    [(f5) 96]
+    [else (raise-argument-error 'mac:inject-key "(a r z f5)" key)]))
+
+(define (mac:inject-key wv key #:alt [alt? #f])
+  (define keycode (mac:virtual-keycode key))
+  (define ev (CGEventCreateKeyboardEvent #f keycode #t))
+  (CGEventSetFlags ev
+                   (bitwise-ior (if alt? kCGEventFlagMaskAlternate 0)
+                                (if (= keycode 96) kCGEventFlagMaskSecondaryFn 0)))
+  (CGEventPostToPid (getpid) ev)
+  (CFRelease ev))
+
 ;; "Cmd+Shift+O" / "Ctrl+Alt+T" / "F5" -> (values keyEquivalent mask).
 ;; "Cmd"/"CmdOrCtrl"/"Meta" map to Command, "Ctrl" to the literal Control
 ;; key, "Alt"/"Opt" to Option, "Shift" to Shift. The last segment is the key
@@ -771,6 +819,7 @@
                       #:width [width 1024]
                       #:height [height 768]
                       #:devtools? [devtools? #f]
+                      #:raw-keys? [raw-keys? #f]
                       #:appearance [appearance 'system]
                       #:native-transport [native-transport #f]
                       #:on-close [on-close (lambda () (void))])
@@ -829,6 +878,30 @@
             #:type _bool
             #t))
     (tellv user-content addUserScript: #:type _id bootstrap))
+  ;; glaze#284: raw-keys suppresses the default WKWebView context menu.
+  ;; A capture-phase preventDefault on the DOM 'contextmenu' event is
+  ;; the same suppression point a WKUIDelegate contextMenu hook would
+  ;; provide, without a new ObjC delegate class — WebKit only builds the
+  ;; native menu when the event is not cancelled. macOS has no built-in
+  ;; browser accelerator keys in a bare WKWebView (no find bar, no print
+  ;; shortcut, no reload binding), and keys reach the page unmodified:
+  ;; Option+a arrives as code=KeyA with altKey=true, so raw-keys needs
+  ;; no keyboard interception here. Injected for every frame, document
+  ;; start, before the WKWebView exists.
+  (when raw-keys?
+    (define raw-user-content (tell config userContentController))
+    (define raw-keys-script
+      (tell (tell WKUserScript alloc)
+            initWithSource:
+            (->nsstring
+             "document.addEventListener('contextmenu', function (e) { e.preventDefault(); }, true);")
+            injectionTime:
+            #:type _int
+            0 ; WKUserScriptInjectionTimeAtDocumentStart
+            forMainFrameOnly:
+            #:type _bool
+            #f))
+    (tellv raw-user-content addUserScript: #:type _id raw-keys-script))
   (define webview
     (tell (tell WKWebView alloc) initWithFrame: #:type _NSRect frame configuration: config))
   (tellv webview
@@ -1078,3 +1151,28 @@
       (tellv app activate)
       (tellv app activateIgnoringOtherApps: #:type _bool #t))
   (tellv (mac:webview-window wv) makeKeyAndOrderFront: #:type _id (tell NSNull null)))
+
+;; glaze#280: a dev run has no app bundle, so under `racket` the dock and
+;; task switcher show the Racket icon; NSWindow carries no title-bar icon
+;; on macOS, making the process-wide application icon the equivalent
+;; surface. The box keeps the NSImage alive (alloc returned it retained;
+;; the last call wins). Packaged .app bundles keep their bundle icon.
+(define dock-icon-box (box #f))
+(define (set-window-icon wv icon-path)
+  (with-handlers ([exn:fail? (lambda (_) #f)])
+    (define image
+      (tell (tell NSImage alloc)
+            initWithContentsOfFile:
+            (->nsstring (if (string? icon-path)
+                            icon-path
+                            (path->string icon-path)))))
+    (and (cast image _id _pointer)
+         (begin
+           (tellv (tell NSApplication sharedApplication) setApplicationIconImage: #:type _id image)
+           (set-box! dock-icon-box image)
+           #t))))
+
+;; e2e readback: whether the process currently shows a custom dock icon.
+(define (mac:dock-icon-set?)
+  (define image (tell (tell NSApplication sharedApplication) applicationIconImage))
+  (and (cast image _id _pointer) #t))

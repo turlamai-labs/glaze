@@ -7,8 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- CI is split: the macOS legs run in a separate `CI macOS` workflow, so a
+  hosted-runner capacity cancellation on macOS no longer marks the Linux and
+  Windows run failed or forces it to be rerun. The cross-platform acceptance
+  matrix is folded in `CI macOS` from the `CI` run of the same commit.
+
 ### Added
 
+- `run-app`, `open-window` and `open-webview` accept `#:icon` (and
+  `webview-set-window-icon!` applies one after creation): a dev run under
+  `racket` now shows the product's own icon file (PNG/JPEG/ICO) in the
+  title bar, taskbar and Alt-Tab instead of the Racket executable's
+  (Windows WM_SETICON, macOS dock icon, GTK window icon). Packaged builds
+  keep their embedded icons (#280).
 - `raco glaze init` now generates a complete release kit: `VERSION`, `info.rkt`
   (version carriers for `check-release-version`), `CHANGELOG.md`, a README
   Install section, `scripts/update-keys.sh`, `scripts/make-update-manifest.sh`
@@ -19,12 +32,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   feed, draft GitHub release). Pass `--without-updates` to leave out only the
   in-app update client.
 - `raco glaze updater-keygen --pin-config <rktd> --key-id <id>` pins the public
-  key (`shared/update-public.pem`) and key id into the generated trust root.
+  key (`shared/update-public.pem`) key id into the generated trust root.
+- `raco glaze init` now scaffolds a default Content-Security-Policy
+  (`default-src 'self'; object-src 'none'; base-uri 'none'`) in both
+  `main.rkt` and `verify.rkt`, so a generated application starts with the
+  policy in effect and its acceptance evidence is produced under it. The
+  carrier applies no policy by default, so existing applications are
+  unchanged (glaze#172).
 - `raco glaze doctor --release` runs the in-repository release gate: every kit
   file present and wired, and the update trust root either fully unpinned
   (skip) or fully configured (pass); a partial trust root fails.
+- The generated `/glaze/api.js` now ships `glaze.ime`, IME composition plumbing
+  for apps that render their own editor (a canvas-drawn caret, no DOM text
+  control): `moveAnchor(x, y)` moves and focuses a hidden caret surrogate so
+  the engine's candidate window tracks the app's rendered caret, composition
+  events are captured (delegated, capture phase) and forwarded to the app's
+  own generated api entry (`forward(name)`; one typed invoke per event, a
+  `{phase, text, seq}` payload with `seq` increasing across the session),
+  and `onComposition(fn)` subscribes to the same stream in-page. Identical
+  on the HTTP and native transports — pure DOM, no extra script. The
+  webview e2e battery drives synthetic `CompositionEvent`s through the full
+  loop; real-IME candidate placement stays a manual acceptance item
+  (glaze#285).
+- `open-window` and `open-webview` accept `#:raw-keys? #f` (default): when
+  on, the window turns the browser accelerator surface off so an editor
+  that renders its own caret gets every keystroke — F5, Ctrl+R, Ctrl+F,
+  Ctrl+P and Ctrl+Shift+I reach the page as DOM keydown with the physical
+  `event.code` and no browser action runs. Per platform: WebView2 sets
+  `AreBrowserAcceleratorKeysEnabled`, `AreDevToolsEnabled`,
+  `AreDefaultContextMenusEnabled`, `IsBuiltInErrorPageEnabled`,
+  `IsPasswordAutosaveEnabled` and `IsGeneralAutofillEnabled` false on
+  `ICoreWebView2Settings4` before the first navigation (older runtimes
+  degrade with a log line); macOS and WebKitGTK suppress the default
+  context menu with a document-start user script, and on macOS Option
+  stays a modifier — Option+a arrives as `code=KeyA` with `altKey=true`.
+  The webview e2e battery proves the keydown path with platform-native
+  synthetic input (CGEvent pid-directed on macOS, XTest under Xvfb on
+  Linux); on Windows it reads the six accelerator settings back false —
+  no unattended session (VM or CI runner) accepts synthetic keyboard
+  input, so the settings readback is the verification there
+  (glaze#284).
+- `raco glaze build --cli <path>` (`build-app #:cli`): the product's agent CLI
+  ships inside the release. It is built as a second standalone executable named
+  `<name>-cli` and placed beside the app executable — top level of the dist on
+  Windows, `bin/` on Linux plus a `/usr/bin/<name>-cli` wrapper in deb, rpm and
+  AppImage packages, inside the `.app` bundle on macOS — so every installer
+  format and archive carries it. Windows signing covers the CLI executable
+  explicitly; macOS bundle signing signs it with the main executable's
+  entitlements before sealing the bundle. Only the executable moves into the
+  dist, so a CLI entry must not depend on `define-runtime-path` files.
+  `cli-exe-name` and `cli-exe-dest` are the expert-level helpers behind it.
 
 ### Fixed
+
+- `raco glaze init` release kit: the generated release workflow no longer
+  builds an Intel macOS leg (`macos-15-intel`, `macos-x64.zip` artifacts),
+  matching the family's Apple-silicon-only decision; the arm64 leg runs on
+  the hosted `macos-26` label like Glaze's own release workflow. The
+  manifest script, artifact existence check, `verify-release-assets`
+  requires and the README install table drop the x64 artifact, and
+  `release-kit-test.rkt` guards one hosted arm64 macOS leg with no Intel
+  remnants (#293).
 
 - Windows: `raco glaze build --icon` now writes every image the `.ico` carries
   into the executable's icon group. `raco exe --ico` keeps only
@@ -39,12 +107,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   activity the plain 5 ms yield returns. Measured from the page (200
   sequential requests, WebKitGTK under Xvfb): p50 11 ms → 1–2 ms, p99 13 ms
   → 9–10 ms (glaze#283).
+- Windows: the WebView host loop no longer sleeps a fixed 10 ms per iteration,
+  which cost every native-bridge round trip about 20 ms. Idle, it waits for
+  input, so an inbound frame wakes it at once; while the bridge is active it
+  yields to the Racket threads that answer a frame. Measured from the page
+  (200 sequential requests, WebView2): p50 20.8 ms → about 2 ms (glaze#283).
 - Windows: `#:appearance 'system` now follows the user's "apps use light
   theme" setting for the title bar. It used to request the dark caption
   unconditionally, which produced a dark title bar over a light page (or
   a light title bar over a dark page when the page pinned its own theme)
   on light-mode systems. The preference is re-read on every system theme
   change while the window is open.
+- Windows: the tray's WindowProc callable is now a single process-wide
+  object instead of a per-tray one. The tray window class is registered
+  once per process and every later tray window inherits its callback from
+  the class, so a per-tray callable died with its tray while the class
+  still pointed at it; after a tray closed, the next tray's next
+  dispatched message jumped into the freed callable and crashed the
+  process (0xC0000005). Found by `tray-test.rkt` on Windows x64, which
+  creates and closes several trays in one process (glaze#290).
 
 ### Changed
 

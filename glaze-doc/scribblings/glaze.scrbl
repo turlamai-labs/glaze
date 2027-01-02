@@ -76,6 +76,8 @@ packaged apps can opt into native GLZ1 transport.
           [#:app-id app-id (or/c #f string?) #f]
           [#:window-state window-state (or/c #f #t path-string?) #f]
           [#:appearance-route? appearance-route? boolean? #t]
+
+          [#:icon icon (or/c #f path-string?) #f]
           [#:transport transport (or/c 'http 'native) 'http]
           [#:on-ready on-ready procedure? (lambda (wv url) (void))])
          (values 'webview procedure?)]{
@@ -88,6 +90,10 @@ When the native window closes, the local server is stopped and the procedure
 returns @racket[(values 'webview shutdown)]. If native WebView startup fails,
 Glaze first stops the local server and then propagates an actionable startup
 error. There is intentionally no browser-fallback option.
+
+@racket[#:icon] points the first window at an image file (PNG, JPEG or ICO)
+for development runs under @exec{racket}, whose windows would otherwise
+carry the Racket executable's icon; see @racket[webview-set-window-icon!].
 
 The bridge is token-protected by default: @racket[#:api-token] defaults to
 @racket[#t], which generates a random capability token and uses a one-time
@@ -819,6 +825,44 @@ The generated @litchar{/glaze/api.js} exposes route-specific functions plus
 @litchar{glaze.call(...)} and @litchar{glaze.on(...)}.
 }
 
+@subsection[#:tag "ime"]{IME Composition Input}
+
+An app that renders its own editor (a canvas-drawn caret, no DOM text
+control) still needs native input methods for CJK input. The generated
+@litchar{/glaze/api.js} ships a static @litchar{glaze.ime} block on both
+transports — pure DOM, no extra script:
+
+@itemlist[
+  @item{@litchar{glaze.ime.moveAnchor(x, y)} moves the hidden caret
+  surrogate to viewport coordinates @litchar{(x, y)} and focuses it, so
+  the engine places the candidate window at the app's rendered caret.}
+  @item{@litchar{glaze.ime.forward(name)} routes every composition event
+  to the app's own generated entry @litchar{glaze.api[name]}: one invoke
+  per event with @tt{{phase, text, seq}} — @tt{phase} is @tt{'start'} /
+  @tt{'update'} / @tt{'end'}, @tt{text} is the composition string (the
+  committed text on @tt{'end'}), and @tt{seq} increases across the
+  session. A rejecting route lands in @litchar{glaze.ime.lastError} and
+  never interrupts the composition.}
+  @item{@litchar{glaze.ime.onComposition(fn)} subscribes to the same
+  stream in-page, without a round trip.}
+  @item{@litchar{glaze.ime.surrogate()} returns the hidden input element
+  the engine attaches to (lazily created, absolutely positioned).}
+]
+
+@verbatim{
+glaze.ime.onComposition(function (p) {
+  drawComposition(p.text);       // phase: start | update | end
+});
+glaze.ime.forward('ime');       // each event -> POST api/ime
+glaze.ime.moveAnchor(42, 24);   // candidates follow the rendered caret
+}
+
+The conformance suite proves the plumbing with synthetic
+@tt{CompositionEvent}s through the delegated capture listener into the
+app's own entry; real IME candidate-window placement stays a manual
+acceptance item (CI runners have no IME).
+}
+
 @section[#:tag "events"]{Event Push}
 
 @defmodule[glaze/events]
@@ -1139,7 +1183,8 @@ The native twin of the HTTP api.js, served by the scheme handler at
 @tt{/glaze/api.js}: binds @tt{glaze.call} / @tt{glaze.invoke} /
 @tt{glaze.invokeStream} / @tt{glaze.cancel} / @tt{glaze.hello} /
 @tt{glaze.on} and one generated function per route over the transport
-bindings.
+bindings, plus the static @litchar{glaze.ime} composition block
+(@secref["ime"]).
 }
 
 @defproc[(generate-api-declarations [routes (listof route?)]) string?]{
@@ -1163,6 +1208,7 @@ on Linux.
           [#:width width exact-positive-integer? 1024]
           [#:height height exact-positive-integer? 768]
           [#:devtools? devtools? boolean? #f]
+          [#:raw-keys? raw-keys? boolean? #f]
           [#:window-state window-state (or/c #f path-string?) #f]
           [#:on-close on-close (-> any) (lambda () (void))])
          webview?]{
@@ -1181,6 +1227,26 @@ swipe navigation and the default context menu, WKWebView drops
 pinch-to-zoom magnification, and WebKitGTK drops swipe navigation and the
 default context menu. Pass @racket[#:devtools? #t] during development
 to keep those browser behaviours together with the inspector.
+
+@racket[#:raw-keys?] turns the browser accelerator surface off for this
+window so an editor that renders its own caret gets every keystroke:
+keys reach the page as DOM keydown with the physical code
+(@litchar{event.code}) and no browser action runs. Per platform:
+@itemlist[
+@item{WebView2: @tt{AreBrowserAcceleratorKeysEnabled},
+ @tt{AreDevToolsEnabled}, @tt{AreDefaultContextMenusEnabled},
+ @tt{IsBuiltInErrorPageEnabled}, @tt{IsPasswordAutosaveEnabled},
+ @tt{IsGeneralAutofillEnabled} all set to false (on
+ @tt{ICoreWebView2Settings4}; older runtimes degrade with a log line).}
+@item{macOS: the default context menu is suppressed (document-start
+ user script, capture-phase @litchar{preventDefault} on the DOM
+ @litchar{contextmenu} event); a bare WKWebView has no built-in
+ reload/find/print accelerators, and Option stays a modifier —
+ Option+a arrives as @litchar{code=KeyA} with @litchar{altKey=true}.}
+@item{WebKitGTK: the same user script suppresses the default context
+ menu; a bare WebKitGTK has no built-in find bar, print dialog, or
+ reload binding.}]
+Devtools remain under @racket[#:devtools?] (default off).
 }
 
 @defproc[(open-webview
@@ -1189,10 +1255,12 @@ to keep those browser behaviours together with the inspector.
           [#:width width exact-positive-integer? 1024]
           [#:height height exact-positive-integer? 768]
           [#:devtools? devtools? boolean? #f]
+          [#:raw-keys? raw-keys? boolean? #f]
           [#:window-state window-state (or/c #f path-string?) #f]
           [#:on-close on-close (-> any) (lambda () (void))])
          webview?]{
-Lower-level synonym of @racket[open-window] with the same fail-fast contract.
+Lower-level synonym of @racket[open-window] with the same fail-fast contract
+and the same @racket[#:raw-keys?] behaviour.
 }
 
 @defproc[(webview-window-state [webview webview?])
@@ -1254,6 +1322,16 @@ WebKitGTK packages; macOS explains that WKWebView is part of the OS.
 @defproc[(webview-set-fullscreen! [wv webview?] [on? boolean?]) void?]{}
 @defproc[(webview-focus! [wv webview?]) void?]{}
 @defproc[(webview-set-menu! [wv webview?] [menus list?]) void?]{}
+
+@defproc[(webview-set-window-icon! [wv webview?] [icon-path path-string?]) boolean?]{
+Installs an image file (PNG, JPEG or ICO) as the window's icon while the
+process runs under @exec{racket} in development, covering the title bar,
+taskbar and Alt-Tab surfaces that would otherwise show the Racket
+executable's own icon. @racket[run-app], @racket[open-window] and
+@racket[open-webview] accept the same input up front through
+@racket[#:icon]. Returns @racket[#f] when the backend cannot decode the
+file; packaged builds keep the icon embedded at build time.
+}
 @defproc[(webview-closed? [wv webview?]) boolean?]{}
 @defproc[(all-webviews) (listof webview?)]{}
 @defproc[(close-all-webviews!) void?]{}
@@ -1553,12 +1631,22 @@ bundle at build time.
           [#:no-hardened-runtime? no-hardened-runtime? boolean? #f]
           [#:timestamp-url timestamp-url (or/c #f string?) #f]
           [#:notarize-profile notarize-profile (or/c #f string?) #f]
-          [#:url-schemes url-schemes list? '()])
+          [#:url-schemes url-schemes list? '()]
+          [#:cli cli (or/c #f string? path?) #f])
          path?]{
 Builds and distributes the application with @exec{raco exe} and
 @exec{raco distribute}. Windows GUI builds use @exec{raco exe --gui}, so they
 may not have a visible console; this is why native WebView startup failures
 also attempt an OS-level error dialog.
+
+@scheme{#:cli} names an agent CLI entry module. It is built as a second
+standalone executable named @tt{<name>-cli} and placed beside the app
+executable: at the top of the dist on Windows, under @filepath{bin/} on Linux
+(with a @filepath{/usr/bin/<name>-cli} wrapper in deb, rpm and AppImage
+packages), and inside the @tt{.app} bundle on macOS so the dmg and the bundle
+signature cover it. Windows signing signs it explicitly. The CLI entry must
+not depend on @scheme{define-runtime-path} files: only the executable is
+moved into the dist.
 
 Installer-toolchain absence may degrade an installer request to an archive
 with a loud warning. That packaging fallback is unrelated to runtime startup:

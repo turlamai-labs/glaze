@@ -25,6 +25,13 @@
 (check-not-false (member '#:window-state wv-allowed))
 (check-not-false (member '#:window-state app-allowed))
 (check-not-false (member '#:app-id app-allowed))
+;; glaze#280: the dev-run window icon must stay wired through every layer.
+(check-not-false (member '#:icon open-allowed))
+(check-not-false (member '#:icon wv-allowed))
+(check-not-false (member '#:icon app-allowed))
+;; A nonexistent icon file is rejected before any native call.
+(check-exn #rx"icon file does not exist"
+           (lambda () (open-webview "http://127.0.0.1:1/" #:icon "/nonexistent-glaze-e2e-icon.png")))
 
 ;; A missing backend must produce useful remediation text instead of sending
 ;; the user to a browser. The exact package differs by platform.

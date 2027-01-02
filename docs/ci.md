@@ -69,10 +69,7 @@ Glaze's own macOS CI jobs run on GitHub's hosted Apple-silicon runners
 is scarce: a job that is never acquired is cancelled with
 `The job was not acquired by Runner of type hosted`; that is a capacity
 cancellation, not a test failure, and the fix is to re-run the failed jobs
-(`gh run rerun <id> --failed`), not to change the workflow. The `setup-glaze`
-action installs Racket with `setup-racket` on hosted runners; its
-preinstalled-Racket branch only applies to self-hosted runners that a private
-product may choose to use.
+(`gh run rerun <id> --failed`), not to change the workflow. The `setup-glaze` action installs Racket with `setup-racket`.
 
 Set `GLAZE_NO_STARTUP_DIALOG=1` in unattended jobs so a failed WebView startup
 reports an error instead of waiting on an OS dialog. The dialog is for
