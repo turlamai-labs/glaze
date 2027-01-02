@@ -85,7 +85,9 @@ and every report was well-formed — a failed leg, a malformed or unreadable
 report, conflicting duplicate legs, or no evidence at all all fail closed.
 The packaged coldsmoke acceptance report carries the same envelope, so it
 folds as an additional gate. Package CI emits one report per platform and a
-`matrix` job folds them into the `glaze-acceptance-matrix` artifact.
+`matrix` job in the `CI macOS` workflow folds them into the
+`glaze-acceptance-matrix` artifact: it pulls the Linux and Windows reports
+from the `CI` run of the same commit and adds its own macOS report.
 
 ## Where the rules live
 
