@@ -178,14 +178,12 @@
   (cast raw _pointer ptr-type))
 
 ;; Registry: hWnd -> tray-state, so the WindowProc (which only receives hWnd)
-;; can find the Racket-side state. The WindowProc cpointer is also retained
-;; here so GC never reclaims it (a reclaimed callback pointer = crash).
+;; can find the Racket-side state.
 (struct tray-state
         (hwnd icon-h
               allocator
               open?-box
               menu-box
-              wndproc-cptr
               thread
               tooltip-box ; current tooltip, for icon re-adds
               on-event ; (symbol -> any), called for click events
@@ -215,7 +213,7 @@
 
 ;; ---- WindowProc ----
 ;; Module-level procedure (so it has a stable identity we can turn into a
-;; cpointer once and keep alive in the registry).
+;; cpointer once and keep alive for the process lifetime).
 (define (tray-wndproc hwnd msg wparam lparam)
   (define st (registry-ref hwnd))
   (cond
@@ -247,6 +245,16 @@
      (set-box! (tray-state-open?-box st) #f)
      0]
     [else (DefWindowProcW hwnd msg wparam lparam)]))
+
+;; The single process-wide WindowProc callable. The window class is
+;; registered once per process and every later tray window inherits its
+;; callback from the class, so the callable must outlive every tray: a
+;; per-tray function-ptr died with its tray while the class still pointed
+;; at it, and the next tray's next dispatched message jumped into the
+;; freed callable (glaze#290). A module-level definition is a GC root, so
+;; this one is never reclaimed.
+(define wndproc-type (_fun _pointer _uint _uintptr _intptr -> _intptr))
+(define wndproc-cptr (function-ptr tray-wndproc wndproc-type))
 
 (define (handle-context-menu st)
   (define items (unbox (tray-state-menu-box st)))
@@ -344,28 +352,20 @@
 
   (define ready-ch (make-channel))
   ;; The state is created on the main thread, but hwnd/thread are filled in on
-  ;; the worker thread below.
+  ;; the worker thread below. The WindowProc callable is process-wide (see
+  ;; wndproc-cptr above), not part of the per-tray state.
   (define st
     (tray-state #f ; hwnd
                 #f ; icon-h
                 (make-id-allocator)
                 (box #t) ; open?-box
                 items ; menu-box (mutable slot)
-                #f ; wndproc-cptr
                 #f ; thread
                 (box tooltip) ; tooltip-box
                 on-event
                 #f ; taskbar-created-msg
                 (box '()))) ; pending-box
   (set-tray-state-menu-box! st items)
-
-  ;; WindowProc closure + its cpointer, retained for the tray's lifetime.
-  ;; function-ptr wraps a Racket procedure into a C-callable function pointer;
-  ;; it MUST be kept alive (stored on the tray-state) or the GC will reclaim
-  ;; it and the next window message will jump into freed memory.
-  (define wndproc-type (_fun _pointer _uint _uintptr _intptr -> _intptr))
-  (define wndproc-cptr (function-ptr tray-wndproc wndproc-type))
-  (set-tray-state-wndproc-cptr! st wndproc-cptr)
 
   (define instance (GetModuleHandleW #f))
   (define class-name-ptr (string->utf16-ptr "GlazeTrayWindowClass"))
