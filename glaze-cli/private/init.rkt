@@ -23,6 +23,10 @@ Start with `raco glaze inspect --json` and `raco glaze doctor --json`.
 Run `raco glaze schema check --json` before merging an API change.
 
 - `main.rkt` owns Racket routes, events, and native-window behavior.
+- `main.rkt` ships a default Content-Security-Policy on `run-app`
+  (`default-src 'self'; object-src 'none'; base-uri 'none'`). Relax it
+  deliberately, only for what a change actually needs, and never widen it
+  just to unblock a render; sanitize or isolate third-party content instead.
 - `glaze.rktd` points schema tooling at the exported route list.
 - `glaze-schema.json` is a reviewed release contract; update it explicitly.
 - `public/` owns the HTML/CSS/JavaScript interface.
@@ -51,6 +55,10 @@ AGENTS
   (run-app
    #:public-dir public
    #:title "Glaze Verification"
+   ;; Same policy as main.rkt: acceptance evidence must be produced under
+   ;; the application's real content posture, not a relaxed one.
+   #:content-security-policy
+   "default-src 'self'; object-src 'none'; base-uri 'none'"
    #:on-ready
    (lambda (wv url)
      (define deadline (+ (current-inexact-milliseconds) 15000))
@@ -84,16 +92,27 @@ VERIFY
   ;; scripts, updater test) is part of the scaffold, not a later step.
   (write-release-kit! name name #:updates? updates?)
   (write-file (build-path name "main.rkt")
-              (string-append "#lang racket/base\n\n"
-                             "(require racket/runtime-path\n"
-                             "         glaze)\n\n"
-                             "(define-runtime-path public \"public\")\n\n"
-                             "(define api '())\n"
-                             "(provide api)\n\n"
-                             "(module+ main\n"
-                             "  (run-app #:public-dir public\n"
-                             "           #:api api\n"
-                             (format "           #:title ~s))\n" name)))
+              (string-append
+               "#lang racket/base\n\n"
+               "(require racket/runtime-path\n"
+               "         glaze)\n\n"
+               "(define-runtime-path public \"public\")\n\n"
+               "(define api '())\n"
+               "(provide api)\n\n"
+               "(module+ main\n"
+               "  (run-app #:public-dir public\n"
+               "           #:api api\n"
+               (format "           #:title ~s\n" name)
+               "           ;; Default Content-Security-Policy: the\n"
+               "           ;; generated page is same-origin HTML and\n"
+               "           ;; CSS, so 'self' covers everything it\n"
+               "           ;; loads; plugins and <base> stay locked\n"
+               "           ;; down. Relax deliberately only when a\n"
+               "           ;; change needs it: inline scripts need\n"
+               "           ;; script-src 'unsafe-inline', remote\n"
+               "           ;; resources their explicit sources.\n"
+               "           #:content-security-policy\n"
+               "           \"default-src 'self'; object-src 'none'; base-uri 'none'\"))\n"))
   (write-file
    (build-path name "glaze.rktd")
    "#hasheq((schema-baseline . \"glaze-schema.json\")\n         (schema-binding . api)\n         (schema-module . \"main.rkt\"))\n")

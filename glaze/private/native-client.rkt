@@ -209,4 +209,7 @@ JS
                  "})();\n"
                  "glaze.api = {\n"
                  (api-client-entries api-routes)
-                 "\n};\n"))
+                 "\n};\n"
+                 ;; glaze.ime is shared with the HTTP client (glaze#285):
+                 ;; composition plumbing for host-driven editors.
+                 api-client-ime-js))

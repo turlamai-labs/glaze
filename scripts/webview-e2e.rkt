@@ -54,7 +54,7 @@
          glaze/events
          glaze/native-transport
          glaze/server
-         (only-in glaze/types GString)
+         (only-in glaze/types GInt64 GString)
          (only-in glaze/tray/tray-protocol make-menu make-menu-item)
          glaze/webview/main)
 
@@ -513,6 +513,85 @@
   (check! "appearance: closed window retains request" (eq? (webview-appearance wv) before)))
 (check! "close: window state persisted" (window-state? (read-window-state state-path)))
 
+;; ---- raw-keys: per-window accelerator suppression (glaze#284) ----
+;; A raw-keys window turns the browser accelerator surface off. On macOS
+;; and WebKitGTK injected keys prove the full keydown path (CGEvent
+;; pid-directed there, XTest here — the Linux leg needs GDK's X11
+;; backend, so the acceptance host that also runs a Wayland compositor
+;; runs the battery with GDK_BACKEND=x11); on WebView2 the settings
+;; readback proves the same surface is off — no unattended session (VM
+;; or CI runner) accepts synthetic keyboard input (real focus never
+;; lands; Chromium drops keys to a window it thinks is blurred), so
+;; an injected-key leg cannot be made meaningful there. On macOS this
+;; also proves Option stays a modifier: Option+a arrives as code=KeyA
+;; with altKey=true. Runs after the main window closes (clean focus)
+;; while the HTTP server and its public dir are still up.
+(call-with-output-file
+ (build-path dir "raw-keys.html")
+ (lambda (o)
+   (display
+    (string-append
+     "<!doctype html><html><head><title>raw-keys</title></head><body>"
+     "<script>var keys=[];"
+     "document.addEventListener('keydown',function(e){"
+     "keys.push(e.code+(e.altKey?'+alt':''));"
+     "document.title='rawkeys:'+keys.join('|');},true);"
+     "</script></body></html>")
+    o))
+ #:exists 'replace)
+(define rk-window
+  (open-window (format "http://127.0.0.1:~a/raw-keys.html" port)
+                #:title "glaze e2e raw-keys"
+                #:width 480
+                #:height 360
+                #:raw-keys? #t
+                #:on-close (lambda () (void))))
+(check! "raw-keys: window opens with raw-keys enabled" (webview? rk-window))
+(check! "raw-keys: page commits"
+        (wait-until (lambda ()
+                      (and (webview-title rk-window)
+                           (string-contains? (webview-title rk-window) "raw-keys")))))
+(define rk-handle (webview-handle rk-window))
+(cond
+  [(eq? (system-type 'os) 'windows)
+   ;; WebView2: the six Settings4 properties must read back false —
+   ;; devtools, default context menus, built-in error page, browser
+   ;; accelerator keys, password autosave, general autofill. That
+   ;; readback is the whole Windows verification: no unattended session
+   ;; (VM or CI runner) accepts synthetic keyboard input — real focus
+   ;; never lands and Chromium drops keys to a window it thinks is
+   ;; blurred (SetFocus, AttachThreadInput, AppActivate and a posted
+   ;; WM_SETFOCUS all fail) — so an injected-key leg cannot be made
+   ;; meaningful outside a hand-run interactive desktop.
+   (define rk-read-settings
+     (dynamic-require 'glaze/webview/webview-windows 'win:raw-keys-settings))
+   (check! "raw-keys: WebView2 accelerator settings are off"
+           (wait-until (lambda () (rk-read-settings rk-handle)) 5))]
+  [else
+   ;; macOS / WebKitGTK: bare WebViews have no browser accelerators; the
+   ;; platform-native injection proves keys reach the page unmodified.
+   (define rk-inject
+     (case (system-type 'os)
+       [(macosx) (dynamic-require 'glaze/webview/webview-macos 'mac:inject-key)]
+       [(unix) (dynamic-require 'glaze/webview/webview-linux 'lin:inject-key)]
+       [else #f]))
+   (when rk-inject
+     (webview-focus! rk-window)
+     (sleep 0.3)
+     (rk-inject rk-handle 'f5)
+     (check! "raw-keys: F5 reaches the page as keydown"
+             (wait-until (lambda ()
+                           (string-contains? (or (webview-title rk-window) "") "F5"))))
+     (define rk-url-before (webview-url rk-window))
+     (rk-inject rk-handle 'a #:alt #t)
+     (check! "raw-keys: Option+a reaches the page as code=KeyA with altKey"
+             (wait-until (lambda ()
+                           (string-contains? (or (webview-title rk-window) "") "KeyA+alt"))))
+     (check! "raw-keys: no reload or navigation from accelerator keys"
+             (and (equal? (webview-url rk-window) rk-url-before)
+                  (string-contains? (or (webview-title rk-window) "") "F5"))))])
+(webview-close rk-window)
+
 (stop)
 (delete-directory/files dir)
 (when (file-exists? state-path)
@@ -606,6 +685,34 @@
    "    });"
    "  });"
    "});"
+   ;; glaze.ime conformance (glaze#285): the page-side composition
+   ;; plumbing rides api.js; synthetic events prove the full loop —
+   ;; the delegated capture listener, forwarding to the app's own api
+   ;; entry, and the caret surrogate the engine attaches to. Real-IME
+   ;; behavior stays a manual acceptance item (no IME on CI runners).
+   "chain = chain.then(function () {"
+   "  var imeSeen = [];"
+   "  glaze.ime.onComposition(function (p) {"
+   "    imeSeen.push(p.phase + '=' + p.text);"
+   "  });"
+   "  glaze.ime.forward('ime');"
+   "  var target = glaze.ime.surrogate();"
+   "  function comp(kind, data) {"
+   "    target.dispatchEvent(new CompositionEvent(kind, { data: data, bubbles: true }));"
+   "  }"
+   "  comp('compositionstart', '');"
+   "  comp('compositionupdate', '你好');"
+   "  comp('compositionupdate', '你好世界');"
+   "  comp('compositionend', '你好世界');"
+   "  glaze.ime.moveAnchor(42, 24);"
+   "  var rect = target.getBoundingClientRect();"
+   "  return glaze.invoke('api/ime-report', {"
+   "    composition: imeSeen.join(','),"
+   "    anchorAt: Math.round(rect.left) === 42 && Math.round(rect.top) === 24,"
+   "    focused: document.activeElement === target,"
+   "    forwardError: glaze.ime.lastError === null ? null : String(glaze.ime.lastError)"
+   "  });"
+   "});"
    "chain = chain.then(function () {"
    "  results.href = location.href;"
    "  return glaze.invoke('api/conf-done', results);"
@@ -620,9 +727,20 @@
 (define conf-sema (make-semaphore 0))
 (define slow-canceled (box #f))
 (define conf-bus (make-event-bus))
+;; glaze.ime conformance state (glaze#285): api/ime collects each
+;; forwarded composition event (typed), api/ime-report the page-side view.
+(define ime-forwarded (box '()))
+(define ime-summary (box #f))
 
 (define-api-routes conf-typed
-                   [(POST "api/typed-echo") (typed-echo [word GString]) (hasheq 'word word)])
+                   [(POST "api/typed-echo") (typed-echo [word GString]) (hasheq 'word word)]
+                   [(POST "api/ime")
+                    (ime-typed [phase GString] [text GString] [seq GInt64])
+                    (begin
+                      (set-box! ime-forwarded
+                                (cons (hasheq 'phase phase 'text text 'seq seq)
+                                      (unbox ime-forwarded)))
+                      (hasheq 'ok #t))])
 
 (define nt-routes
   (append conf-typed
@@ -655,6 +773,10 @@
                                     (sleep 0.1)
                                     (bus-broadcast! conf-bus 'conf-evt (hasheq 'n n)))))
                         (hasheq 'ready #t)))
+                (POST "api/ime-report"
+                      (lambda (req)
+                        (set-box! ime-summary (request-json-body req))
+                        (hasheq 'saved #t)))
                 (POST "api/conf-done"
                       (lambda (req)
                         (set-box! conf-results (request-json-body req))
@@ -716,6 +838,28 @@
         (wait-until (lambda () (unbox slow-canceled)) 10))
 (check! "events: three broadcasts delivered in order"
         (equal? (and (hash? results) (hash-ref (hash-ref results 'events #f) 'detail #f)) "1,2,3"))
+;; glaze.ime conformance (glaze#285): the page drove synthetic
+;; composition events through the delegated capture listener into the
+;; typed api/ime entry; the report route confirms the page-side view
+;; (subscription stream, anchor geometry, focus, no forward error).
+;; Real-IME behavior stays a manual acceptance item (no IME on runners).
+(define ime-fw (reverse (unbox ime-forwarded)))
+(check! "ime: composition events forwarded in order with committed text"
+        (equal? (map (lambda (h) (list (hash-ref h 'phase) (hash-ref h 'text))) ime-fw)
+                '(("start" "") ("update" "你好") ("update" "你好世界") ("end" "你好世界"))))
+(check! "ime: forwarded sequence numbers increase across the session"
+        (equal? (map (lambda (h) (hash-ref h 'seq)) ime-fw) '(1 2 3 4)))
+(define ime-rep (unbox ime-summary))
+(check! "ime: page subscription matches the forwarded stream"
+        (equal? (and (hash? ime-rep) (hash-ref ime-rep 'composition #f))
+                "start=,update=你好,update=你好世界,end=你好世界"))
+(check! "ime: caret surrogate sits at the anchor and holds focus"
+        (and (hash? ime-rep) (hash-ref ime-rep 'anchorAt #f) (hash-ref ime-rep 'focused #f)))
+(check! "ime: composition forwarding reported no error"
+        ;; The page reports String(lastError) on a forwarding failure and
+        ;; JSON null otherwise (read-json yields the symbol 'null, which is
+        ;; truthy). No error ⇔ the value is not a string.
+        (not (string? (and (hash? ime-rep) (hash-ref ime-rep 'forwardError "")))))
 (check! "navigation policy: native page really runs on the controlled origin"
         (string-prefix? (or (and (hash? results) (hash-ref results 'href #f)) "")
                         (native-app-origin)))

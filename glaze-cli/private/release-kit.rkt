@@ -338,7 +338,7 @@ KEYS
 #
 #   <tag>      release tag, e.g. v0.1.0 (must match VERSION)
 #   <dist>     directory holding the release artifacts:
-#                ~a-<ver>-macos-arm64.zip   ~a-<ver>-macos-x64.zip
+#                ~a-<ver>-macos-arm64.zip
 #                ~a-<ver>-windows-x64.zip   ~a-<ver>-windows-x64.msi
 #                ~a-<ver>-linux-x64.tar.gz
 #   <key.pem>  Ed25519 private key PEM (CI: the UPDATE_ED25519_PRIVATE_KEY
@@ -366,7 +366,6 @@ LOWER="$(printf '%s' "~a" | tr '[:upper:]' '[:lower:]')"
 BASE_URL="${RELEASE_ASSET_BASE_URL:-https://github.com/${GITHUB_REPOSITORY:?set GITHUB_REPOSITORY or RELEASE_ASSET_BASE_URL}/releases/download/$TAG}"
 
 for artifact in "$DIST/$LOWER-$VERSION-macos-arm64.zip" \
-                "$DIST/$LOWER-$VERSION-macos-x64.zip" \
                 "$DIST/$LOWER-$VERSION-windows-x64.zip" \
                 "$DIST/$LOWER-$VERSION-windows-x64.msi" \
                 "$DIST/$LOWER-$VERSION-linux-x64.tar.gz"; do
@@ -466,7 +465,6 @@ cat > "$SCRIPT" <<'RKT'
 (define manifest
   (update-manifest app-id version 1 'stable (published-at) "0.0.0" #f #t 100
                    (list (artifact 'macos 'arm64 (asset "macos" "arm64" "zip") 'zip)
-                         (artifact 'macos 'x64 (asset "macos" "x64" "zip") 'zip)
                          (artifact 'windows 'x64 (asset "windows" "x64" "zip") 'zip)
                          (artifact 'windows 'x64 (asset "windows" "x64" "msi") 'msi)
                          (artifact 'linux 'x64 (asset "linux" "x64" "tar.gz") 'tar.gz))))
@@ -482,7 +480,6 @@ RKT
 
 racket "$SCRIPT" "~a" "$VERSION" "$BASE_URL" "$DIST" "$ROOT" "$KEY" "${4:-}"
 MANIFEST
-   name
    name
    name
    name
@@ -597,8 +594,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { label: "macOS arm64", runner: macos-latest,   arch: arm64, racket-arch: arm64 }
-          - { label: "macOS x64",   runner: macos-15-intel, arch: x64,   racket-arch: x64 }
+          - { label: "macOS arm64", runner: macos-26,      arch: arm64, racket-arch: arm64 }
           - { label: "Linux x64",   runner: ubuntu-latest,  arch: x64,   racket-arch: x64 }
           - { label: "Windows x64", runner: windows-latest, arch: x64,   racket-arch: x64 }
     env:
@@ -743,7 +739,7 @@ jobs:
           set -euo pipefail
           LOWER="$(printf '%s' "$APP_NAME" | tr '[:upper:]' '[:lower:]')"
           VERSION="${GITHUB_REF_NAME#v}"
-          for suffix in macos-arm64.zip macos-x64.zip windows-x64.zip windows-x64.msi linux-x64.tar.gz; do
+          for suffix in macos-arm64.zip windows-x64.zip windows-x64.msi linux-x64.tar.gz; do
             test -s "dist/$LOWER-$VERSION-$suffix" || { echo "::error::Missing dist/$LOWER-$VERSION-$suffix"; exit 1; }
           done
           (cd dist && sha256sum "$LOWER-$VERSION"-* | LC_ALL=C sort -k2 > SHA256SUMS && sha256sum --check SHA256SUMS)
@@ -763,7 +759,7 @@ jobs:
           # targets must agree before anything is uploaded.
           raco glaze verify-release-assets dist/update-manifest.json dist \
             shared/update-public.pem --base-url "$BASE_URL" \
-            --require macos:arm64:zip:app --require macos:x64:zip:app \
+            --require macos:arm64:zip:app \
             --require windows:x64:msi:app --require linux:x64:tar.gz:app
       - name: Extract changelog section
         shell: bash
@@ -840,7 +836,6 @@ Download the installer for your platform from the
 | Platform | Artifact |
 | --- | --- |
 | macOS (Apple Silicon) | `~a-<version>-macos-arm64.zip` |
-| macOS (Intel) | `~a-<version>-macos-x64.zip` |
 | Windows | `~a-<version>-windows-x64.msi` (or the portable `.zip`) |
 | Linux | `~a-<version>-linux-x64.tar.gz` |
 
@@ -857,7 +852,6 @@ signed update feed the application verifies against the key pinned in
    on each platform, then promote the draft.
 README
                       (string-downcase name)
-                      lower
                       lower
                       lower
                       lower))
