@@ -61,8 +61,7 @@ Glaze 自己的 macOS CI job 运行在 GitHub 托管的 Apple 芯片 runner 上
 （`runs-on: macos-26`），不再使用个人机器。托管 arm64 macOS 容量紧张：一直没被
 接单的 job 会被取消，注解为 `The job was not acquired by Runner of type hosted`；
 这是容量取消而不是测试失败，处理方式是重跑失败的 job（`gh run rerun <id> --failed`），
-而不是改工作流。`setup-glaze` action 在托管 runner 上用 `setup-racket` 安装 Racket；
-选用预装版本的分支只对私有产品自行选择的自托管 runner 生效。
+而不是改工作流。`setup-glaze` action 用 `setup-racket` 安装 Racket。
 
 无人值守 job 设置 `GLAZE_NO_STARTUP_DIALOG=1`，让 WebView 启动失败直接报错，
 而不是卡在系统对话框上。该变量只抑制对话框，不抑制失败。
