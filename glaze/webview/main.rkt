@@ -38,6 +38,7 @@
          webview-restore-state!
          webview-focus!
          webview-set-menu!
+         webview-set-window-icon!
          webview-closed?
          all-webviews
          close-all-webviews!
@@ -158,6 +159,7 @@
                                                                  screen-area
                                                                  focus!
                                                                  set-menu!
+                                                                 set-window-icon
                                                                  closed?)
                                                   (lambda (name) (dynamic-require mod name))))))
 
@@ -188,6 +190,7 @@
                      #:appearance [appearance 'system]
                      #:window-state [state-path #f]
                      #:native-transport [native-transport #f]
+                     #:icon [icon #f]
                      #:on-close [on-close (lambda () (void))])
   (open-webview url
                 #:title title
@@ -198,6 +201,7 @@
                 #:appearance appearance
                 #:window-state state-path
                 #:native-transport native-transport
+                #:icon icon
                 #:on-close on-close))
 
 (define (open-webview url
@@ -209,8 +213,11 @@
                       #:appearance [appearance 'system]
                       #:window-state [state-path #f]
                       #:native-transport [native-transport #f]
+                      #:icon [icon #f]
                       #:on-close [on-close (lambda () (void))])
   (validate-appearance 'open-webview appearance)
+  (when (and icon (not (file-exists? icon)))
+    (raise-arguments-error 'open-webview "icon file does not exist" "icon" icon))
   (when native-transport
     (unless (native-transport? native-transport)
       (raise-argument-error 'open-webview "native-transport?" native-transport)))
@@ -296,6 +303,11 @@
      (hash-set! appearance-registry wv appearance)
      (when normalized-state
        (webview-set-window-state! wv normalized-state))
+     (when icon
+       (unless (webview-set-window-icon! wv icon)
+         ;; Cosmetic surface: a failed icon load must not take the app
+         ;; down, but it should be visible that the file was not applied.
+         (fprintf (current-error-port) "[glaze] window icon could not be loaded from ~a~n" icon)))
      wv]
     [else
      (unless (webview-last-error)
@@ -439,6 +451,12 @@
 (define (webview-set-menu! wv menus)
   (unless (webview-closed? wv)
     ((ref 'set-menu!) (webview-handle wv) menus)))
+
+;; Install an icon file (PNG, JPEG or ICO) on an open window: the title
+;; bar, taskbar and Alt-Tab surface of a dev run hosted by racket. #f when
+;; the backend could not load the file (glaze#280).
+(define (webview-set-window-icon! wv icon-path)
+  (and (not (webview-closed? wv)) ((ref 'set-window-icon) (webview-handle wv) icon-path)))
 
 ;; ---- multi-window ----
 

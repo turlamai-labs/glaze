@@ -101,6 +101,7 @@ charter.
 | `webview-set-size!` | stable | |
 | `webview-set-title!` | stable | |
 | `webview-set-window-state!` | stable | |
+| `webview-set-window-icon!` | stable | Dev-run window icon (glaze#280); #f when the backend cannot load the file. |
 | `webview-supported?` | stable | |
 | `webview-title` | stable | |
 | `webview-url` | stable | |

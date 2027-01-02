@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `run-app`, `open-window` and `open-webview` accept `#:icon` (and
+  `webview-set-window-icon!` applies one after creation): a dev run under
+  `racket` now shows the product's own icon file (PNG/JPEG/ICO) in the
+  title bar, taskbar and Alt-Tab instead of the Racket executable's
+  (Windows WM_SETICON, macOS dock icon, GTK window icon). Packaged builds
+  keep their embedded icons (#280).
 - `raco glaze init` now generates a complete release kit: `VERSION`, `info.rkt`
   (version carriers for `check-release-version`), `CHANGELOG.md`, a README
   Install section, `scripts/update-keys.sh`, `scripts/make-update-manifest.sh`

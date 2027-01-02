@@ -94,6 +94,7 @@
                                 webview-set-menu!
                                 webview-set-size!
                                 webview-set-title!
+                                webview-set-window-icon!
                                 webview-set-window-state!
                                 webview-supported?
                                 webview-title

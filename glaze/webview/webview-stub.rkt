@@ -20,6 +20,7 @@
          screen-area
          focus!
          set-menu!
+         set-window-icon
          closed?)
 
 (define (supported?)
@@ -54,6 +55,8 @@
 (define (set-appearance! h mode)
   #f)
 
+(define (set-window-icon h icon-path)
+  #f)
 (define (set-title! h t)
   (void))
 (define (set-size! h w height)

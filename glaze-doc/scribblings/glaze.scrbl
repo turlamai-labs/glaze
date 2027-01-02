@@ -75,6 +75,7 @@ packaged apps can opt into native GLZ1 transport.
           [#:current-version current-version string? "0.0.0"]
           [#:app-id app-id (or/c #f string?) #f]
           [#:window-state window-state (or/c #f #t path-string?) #f]
+          [#:icon icon (or/c #f path-string?) #f]
           [#:transport transport (or/c 'http 'native) 'http]
           [#:on-ready on-ready procedure? (lambda (wv url) (void))])
          (values 'webview procedure?)]{
@@ -87,6 +88,10 @@ When the native window closes, the local server is stopped and the procedure
 returns @racket[(values 'webview shutdown)]. If native WebView startup fails,
 Glaze first stops the local server and then propagates an actionable startup
 error. There is intentionally no browser-fallback option.
+
+@racket[#:icon] points the first window at an image file (PNG, JPEG or ICO)
+for development runs under @exec{racket}, whose windows would otherwise
+carry the Racket executable's icon; see @racket[webview-set-window-icon!].
 
 The bridge is token-protected by default: @racket[#:api-token] defaults to
 @racket[#t], which generates a random capability token and uses a one-time
@@ -1282,6 +1287,16 @@ WebKitGTK packages; macOS explains that WKWebView is part of the OS.
 @defproc[(webview-set-fullscreen! [wv webview?] [on? boolean?]) void?]{}
 @defproc[(webview-focus! [wv webview?]) void?]{}
 @defproc[(webview-set-menu! [wv webview?] [menus list?]) void?]{}
+
+@defproc[(webview-set-window-icon! [wv webview?] [icon-path path-string?]) boolean?]{
+Installs an image file (PNG, JPEG or ICO) as the window's icon while the
+process runs under @exec{racket} in development, covering the title bar,
+taskbar and Alt-Tab surfaces that would otherwise show the Racket
+executable's own icon. @racket[run-app], @racket[open-window] and
+@racket[open-webview] accept the same input up front through
+@racket[#:icon]. Returns @racket[#f] when the backend cannot decode the
+file; packaged builds keep the icon embedded at build time.
+}
 @defproc[(webview-closed? [wv webview?]) boolean?]{}
 @defproc[(all-webviews) (listof webview?)]{}
 @defproc[(close-all-webviews!) void?]{}

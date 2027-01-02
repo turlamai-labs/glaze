@@ -75,9 +75,11 @@
          screen-area
          focus!
          set-menu!
+         set-window-icon
          closed?
          win:webview?
          win:webview-hwnd
+         win:read-window-icons
          win:live-event-handler-count
          win:live-completion-handler-count
          win:live-options-count
@@ -979,7 +981,11 @@
                   isolated-profile?
                   theme-dirty?-box
                   [activity #:mutable]
-                  [menu-state #:mutable])
+                  [menu-state #:mutable]
+                  ;; HICONs installed by set-window-icon and owned by us:
+                  ;; a window does not destroy icons it was handed, so
+                  ;; finish-close! DestroyIcons them (glaze#280).
+                  [icon-handles #:mutable])
   #:transparent)
 
 ;; WebView2 locks its user-data folder and keeps the lock briefly after
@@ -1409,7 +1415,8 @@
                  (not configured-data-dir)
                  (box #f)
                  #f
-                 #f))
+                 #f
+                 '()))
   (define instance (GetModuleHandleW #f))
 
   ;; controller callback: retain controller, adopt CoreWebView2, Navigate,
@@ -1791,6 +1798,13 @@
                                      (set! destroyed?
                                            (or (not hwnd) (and DestroyWindow (DestroyWindow hwnd))))))
                      (when destroyed?
+                       ;; The window is gone; the HICONs it displayed were
+                       ;; ours (set-window-icon, glaze#280), and a window
+                       ;; never destroys icons it was handed.
+                       (for ([h (in-list (win:webview-icon-handles wv))])
+                         (when (and h DestroyIcon)
+                           (DestroyIcon h)))
+                       (set-win:webview-icon-handles! wv '())
                        (release-window-activity! wv)))))
    (lambda ()
      (dynamic-wind
@@ -2008,6 +2022,134 @@
 (define (focus! wv)
   (define hwnd (unbox (win:webview-hwnd-box wv)))
   (and hwnd SetForegroundWindow (SetForegroundWindow hwnd)))
+
+;; ---- window icon from a file (glaze#280) ----
+;; A dev run hosts the window inside racket.exe, so the title bar, taskbar
+;; and Alt-Tab carry Racket's icon (packaged exes fix this at build time:
+;; the class loads the exe's own icon group). WM_SETICON after creation
+;; installs the product's icon file on the running window — a window
+;; message, so like set-title! it is safe from any thread.
+(define WM_SETICON #x80)
+(define WM_GETICON #x7F)
+(define ICON_SMALL 0)
+(define ICON_BIG 1)
+(define LR_LOADFROMFILE #x10)
+(define SM_CXICON 11)
+(define SM_CYICON 12)
+(define SendMessageW
+  (get-ffi-obj "SendMessageW" user32 (_fun _pointer _uint _intptr _intptr -> _intptr) (lambda () #f)))
+(define DestroyIcon (get-ffi-obj "DestroyIcon" user32 (_fun _pointer -> _bool) (lambda () #f)))
+
+;; GDI+ (flat C API) decodes PNG/JPEG into an HICON; .ico files go through
+;; LoadImageW at the exact system icon sizes instead.
+(define gdiplus
+  (with-handlers ([exn:fail? (lambda (_) #f)])
+    (ffi-lib "gdiplus")))
+(define-cstruct _GdiplusStartupInput
+                ([GdiplusVersion _uint32] [DebugEventCallback _pointer]
+                                          [SuppressBackgroundThread _bool]
+                                          [SuppressExternalCodecs _bool]))
+(define GdiplusStartup
+  (and
+   gdiplus
+   (get-ffi-obj "GdiplusStartup" gdiplus (_fun _pointer _pointer _pointer -> _int32) (lambda () #f))))
+(define GdipCreateBitmapFromFile
+  (and gdiplus
+       (get-ffi-obj "GdipCreateBitmapFromFile"
+                    gdiplus
+                    (_fun _pointer _pointer -> _int32)
+                    (lambda () #f))))
+(define GdipCreateHICONFromBitmap
+  (and gdiplus
+       (get-ffi-obj "GdipCreateHICONFromBitmap"
+                    gdiplus
+                    (_fun _pointer _pointer -> _int32)
+                    (lambda () #f))))
+(define GdipDisposeImage
+  (and gdiplus (get-ffi-obj "GdipDisposeImage" gdiplus (_fun _pointer -> _int32) (lambda () #f))))
+(define gdiplus-started? (box #f))
+(define (ensure-gdiplus!)
+  (unless (unbox gdiplus-started?)
+    (when GdiplusStartup
+      (define input (make-GdiplusStartupInput 1 #f #f #f))
+      (define token (malloc _uintptr 'atomic))
+      (GdiplusStartup token input #f)
+      (set-box! gdiplus-started? #t))))
+
+(define (icon-metric fallback index)
+  (if GetSystemMetrics
+      (GetSystemMetrics index)
+      fallback))
+
+;; -> (values big-hicon small-hicon); either may be #f.
+(define (load-file-icons path)
+  (define ext
+    (and (path-get-extension path)
+         (string-downcase (bytes->string/latin-1 (path-get-extension path)))))
+  (cond
+    [(and LoadImageW ext (string=? ext ".ico"))
+     (call-with-wstr (path->string path)
+                     (lambda (p)
+                       (values (LoadImageW #f
+                                           p
+                                           IMAGE_ICON
+                                           (icon-metric 32 SM_CXICON)
+                                           (icon-metric 32 SM_CYICON)
+                                           LR_LOADFROMFILE)
+                               (LoadImageW #f
+                                           p
+                                           IMAGE_ICON
+                                           (icon-metric 16 SM_CXSMICON)
+                                           (icon-metric 16 SM_CYSMICON)
+                                           LR_LOADFROMFILE))))]
+    [(and GdipCreateBitmapFromFile GdipCreateHICONFromBitmap GdipDisposeImage)
+     (ensure-gdiplus!)
+     (call-with-wstr (path->string path)
+                     (lambda (p)
+                       (define bitmap-out (malloc _pointer 'atomic))
+                       (define status (GdipCreateBitmapFromFile p bitmap-out))
+                       (define bitmap (and (= status 0) (ptr-ref bitmap-out _pointer)))
+                       (cond
+                         [bitmap
+                          (define hicon-out (malloc _pointer 'atomic))
+                          (define hstatus (GdipCreateHICONFromBitmap bitmap hicon-out))
+                          (define hicon (and (= hstatus 0) (ptr-ref hicon-out _pointer)))
+                          (GdipDisposeImage bitmap)
+                          (values hicon #f)]
+                         [else (values #f #f)])))]
+    [else (values #f #f)]))
+
+;; Install the icon file on the window: WM_SETICON for ICON_BIG and
+;; ICON_SMALL (Windows scales the big image where no small handle exists).
+;; Handles are loaded without LR_SHARED, so they are owned by us, replaced
+;; on a re-set and destroyed on close.
+(define (set-window-icon wv icon-path)
+  (define hwnd (unbox (win:webview-hwnd-box wv)))
+  (cond
+    [(not (and hwnd SendMessageW)) #f]
+    [else
+     (define-values (big small)
+       (load-file-icons (if (string? icon-path)
+                            (string->path icon-path)
+                            icon-path)))
+     (cond
+       [(not big) #f]
+       [else
+        (for ([h (in-list (win:webview-icon-handles wv))])
+          (when (and h DestroyIcon)
+            (DestroyIcon h)))
+        (define use-small (or small big))
+        (set-win:webview-icon-handles! wv (list big use-small))
+        (SendMessageW hwnd WM_SETICON ICON_BIG (cast big _pointer _intptr))
+        (SendMessageW hwnd WM_SETICON ICON_SMALL (cast use-small _pointer _intptr))
+        #t])]))
+
+;; e2e readback: the per-window handles WM_GETICON reports, as integers.
+(define (win:read-window-icons wv)
+  (define hwnd (unbox (win:webview-hwnd-box wv)))
+  (and hwnd
+       SendMessageW
+       (cons (SendMessageW hwnd WM_GETICON ICON_BIG 0) (SendMessageW hwnd WM_GETICON ICON_SMALL 0))))
 
 ;; ---- menu bar ----
 ;; A Win32 HMENU attached with SetMenu; selections arrive as WM_COMMAND with
