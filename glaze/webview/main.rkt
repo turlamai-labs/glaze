@@ -186,6 +186,7 @@
                      #:width [width 1024]
                      #:height [height 768]
                      #:devtools? [devtools? #f]
+                     #:raw-keys? [raw-keys? #f]
                      #:appearance [appearance 'system]
                      #:window-state [state-path #f]
                      #:native-transport [native-transport #f]
@@ -196,6 +197,7 @@
                 #:width width
                 #:height height
                 #:devtools? devtools?
+                #:raw-keys? raw-keys?
                 #:appearance appearance
                 #:window-state state-path
                 #:native-transport native-transport
@@ -207,6 +209,7 @@
                       #:width [width 1024]
                       #:height [height 768]
                       #:devtools? [devtools? #f]
+                      #:raw-keys? [raw-keys? #f]
                       #:appearance [appearance 'system]
                       #:window-state [state-path #f]
                       #:native-transport [native-transport #f]
@@ -260,6 +263,7 @@
                        #:width actual-width
                        #:height actual-height
                        #:devtools? devtools?
+                       #:raw-keys? raw-keys?
                        #:appearance appearance
                        #:native-transport native-transport
                        #:before-close save-before-close
@@ -269,6 +273,7 @@
                        #:width actual-width
                        #:height actual-height
                        #:devtools? devtools?
+                       #:raw-keys? raw-keys?
                        #:appearance appearance
                        #:native-transport native-transport
                        #:on-close (lambda ()

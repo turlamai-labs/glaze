@@ -31,6 +31,7 @@
                       #:width [width 1024]
                       #:height [height 768]
                       #:devtools? [devtools? #f]
+                      #:raw-keys? [raw-keys? #f]
                       #:appearance [appearance 'system]
                       #:native-transport [native-transport #f]
                       #:on-close [on-close (lambda () (void))])

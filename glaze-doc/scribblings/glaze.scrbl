@@ -1192,6 +1192,7 @@ on Linux.
           [#:width width exact-positive-integer? 1024]
           [#:height height exact-positive-integer? 768]
           [#:devtools? devtools? boolean? #f]
+          [#:raw-keys? raw-keys? boolean? #f]
           [#:window-state window-state (or/c #f path-string?) #f]
           [#:on-close on-close (-> any) (lambda () (void))])
          webview?]{
@@ -1203,6 +1204,26 @@ actionable explanation. CI environments suppress the dialog and retain the
 exception text in logs.
 
 There is no @racket[#:fallback-browser?] keyword.
+
+@racket[#:raw-keys?] turns the browser accelerator surface off for this
+window so an editor that renders its own caret gets every keystroke:
+keys reach the page as DOM keydown with the physical code
+(@litchar{event.code}) and no browser action runs. Per platform:
+@itemlist[
+@item{WebView2: @tt{AreBrowserAcceleratorKeysEnabled},
+ @tt{AreDevToolsEnabled}, @tt{AreDefaultContextMenusEnabled},
+ @tt{IsBuiltInErrorPageEnabled}, @tt{IsPasswordAutosaveEnabled},
+ @tt{IsGeneralAutofillEnabled} all set to false (on
+ @tt{ICoreWebView2Settings4}; older runtimes degrade with a log line).}
+@item{macOS: the default context menu is suppressed (document-start
+ user script, capture-phase @litchar{preventDefault} on the DOM
+ @litchar{contextmenu} event); a bare WKWebView has no built-in
+ reload/find/print accelerators, and Option stays a modifier —
+ Option+a arrives as @litchar{code=KeyA} with @litchar{altKey=true}.}
+@item{WebKitGTK: the same user script suppresses the default context
+ menu; a bare WebKitGTK has no built-in find bar, print dialog, or
+ reload binding.}]
+Devtools remain under @racket[#:devtools?] (default off).
 }
 
 @defproc[(open-webview
@@ -1211,10 +1232,12 @@ There is no @racket[#:fallback-browser?] keyword.
           [#:width width exact-positive-integer? 1024]
           [#:height height exact-positive-integer? 768]
           [#:devtools? devtools? boolean? #f]
+          [#:raw-keys? raw-keys? boolean? #f]
           [#:window-state window-state (or/c #f path-string?) #f]
           [#:on-close on-close (-> any) (lambda () (void))])
          webview?]{
-Lower-level synonym of @racket[open-window] with the same fail-fast contract.
+Lower-level synonym of @racket[open-window] with the same fail-fast contract
+and the same @racket[#:raw-keys?] behaviour.
 }
 
 @defproc[(webview-window-state [webview webview?])
