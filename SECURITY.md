@@ -65,6 +65,13 @@ startup rejects a requested policy if those APIs are unavailable. Child windows 
 separate capabilities inherit the application policy; explicit replacement
 transports must preserve it. Browser enforcement requires runtime verification.
 
+The carrier applies no policy by default: `run-app` without the options serves
+pages without one, so existing applications are unchanged. Generated
+applications (`raco glaze init`) scaffold the strict default above in both
+`main.rkt` and `verify.rkt` — the acceptance evidence is produced under the
+same policy the application ships with — and relax it deliberately when a
+change needs it.
+
 CSP does not grant or revoke Glaze route permissions. Injected script running
 in a privileged page can use that page's existing authority. Prefer rendering
 untrusted data as text, or use a maintained allowlist HTML sanitizer. For

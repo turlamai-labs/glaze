@@ -51,6 +51,11 @@
    (check-true (regexp-match? #rx"UPDATE_ED25519_PRIVATE_KEY" release-yml))
    (check-true (regexp-match? #rx"make-update-manifest\\.sh" release-yml))
    (check-true (regexp-match? #rx"--draft" release-yml))
+   ;; glaze#293: exactly one macOS leg — hosted Apple silicon, no Intel.
+   (check-true (regexp-match? #rx"label: .macOS arm64., runner: macos-26" release-yml))
+   (check-false (regexp-match? #rx"macos-15-intel" release-yml))
+   (check-false (regexp-match? #rx"macos-x64" release-yml))
+   (check-false (regexp-match? #rx"macOS .x64." release-yml))
    (check-true (regexp-match? #rx"check-release-version" ci-yml))
    (check-true (regexp-match? #rx"tests/update-test\\.rkt" ci-yml))
    (check-true (regexp-match? #rx"doctor --release" ci-yml))
@@ -123,10 +128,8 @@
         (check-equal? (status (release-gate-report project) "update trust root is configured") "pass")
         (define dist (build-path scratch "dist"))
         (make-directory* dist)
-        (for ([artifact (in-list '("macos-arm64.zip" "macos-x64.zip"
-                                                     "windows-x64.zip"
-                                                     "windows-x64.msi"
-                                                     "linux-x64.tar.gz"))])
+        (for ([artifact
+               (in-list '("macos-arm64.zip" "windows-x64.zip" "windows-x64.msi" "linux-x64.tar.gz"))])
           (call-with-output-file (build-path dist (format "kitdemo-0.1.0-~a" artifact))
                                  (lambda (out) (displayln "stub" out))))
         (define key (build-path scratch "KitDemo-update-keys" "private.pem"))
