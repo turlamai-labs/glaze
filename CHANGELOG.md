@@ -48,6 +48,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   webview e2e battery drives synthetic `CompositionEvent`s through the full
   loop; real-IME candidate placement stays a manual acceptance item
   (glaze#285).
+- `open-window` and `open-webview` accept `#:raw-keys? #f` (default): when
+  on, the window turns the browser accelerator surface off so an editor
+  that renders its own caret gets every keystroke — F5, Ctrl+R, Ctrl+F,
+  Ctrl+P and Ctrl+Shift+I reach the page as DOM keydown with the physical
+  `event.code` and no browser action runs. Per platform: WebView2 sets
+  `AreBrowserAcceleratorKeysEnabled`, `AreDevToolsEnabled`,
+  `AreDefaultContextMenusEnabled`, `IsBuiltInErrorPageEnabled`,
+  `IsPasswordAutosaveEnabled` and `IsGeneralAutofillEnabled` false on
+  `ICoreWebView2Settings4` before the first navigation (older runtimes
+  degrade with a log line); macOS and WebKitGTK suppress the default
+  context menu with a document-start user script, and on macOS Option
+  stays a modifier — Option+a arrives as `code=KeyA` with `altKey=true`.
+  The webview e2e battery proves the keydown path with platform-native
+  synthetic input (CGEvent pid-directed on macOS, XTest under Xvfb on
+  Linux); on Windows it reads the six accelerator settings back false —
+  no unattended session (VM or CI runner) accepts synthetic keyboard
+  input, so the settings readback is the verification there
+  (glaze#284).
 
 ### Fixed
 
@@ -73,6 +91,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   activity the plain 5 ms yield returns. Measured from the page (200
   sequential requests, WebKitGTK under Xvfb): p50 11 ms → 1–2 ms, p99 13 ms
   → 9–10 ms (glaze#283).
+- Windows: the WebView host loop no longer sleeps a fixed 10 ms per iteration,
+  which cost every native-bridge round trip about 20 ms. Idle, it waits for
+  input, so an inbound frame wakes it at once; while the bridge is active it
+  yields to the Racket threads that answer a frame. Measured from the page
+  (200 sequential requests, WebView2): p50 20.8 ms → about 2 ms (glaze#283).
 - macOS: the shared WebView pump kept its idle dwell (about 50 ms an
   iteration) even while the bridge was busy, and a native-bridge round trip
   crossed it more than once, so every request from the page cost over 100
