@@ -64,7 +64,8 @@
          bridge-cancel-event
          bridge-cancelled?
          route->js-name
-         api-client-entries)
+         api-client-entries
+         api-client-ime-js)
 
 ;; ---- version ----
 
@@ -466,3 +467,104 @@
                      (route-js-entry name (first group))
                      (merged-route-js-entry name group)))
                "\n"))
+
+;; The `glaze.ime` block appended to BOTH generated api.js clients (glaze#285):
+;; composition plumbing for editors whose caret the host renders. Pure DOM;
+;; the forwarding rides the app's own generated route entries, so no native
+;; code changes per platform. See the manual's IME section for the contract.
+(define api-client-ime-js
+  #<<JS
+// glaze.ime — IME composition plumbing for host-driven editors.
+// A Racket-driven editor that renders its own caret (no DOM text
+// control) still needs native input methods: glaze.ime.moveAnchor(x, y)
+// moves a hidden caret surrogate and focuses it so the engine attaches
+// the candidate window there, and the surrogate fires the standard
+// composition events, which this library forwards to the app's own
+// generated api entry (glaze.ime.forward) and to page-side
+// subscriptions (glaze.ime.onComposition). Pure DOM: identical on the
+// native and HTTP transports.
+(function () {
+  if (!window.glaze) { return; }
+  var seq = 0;
+  var listeners = [];
+  var forwardName = null;
+  var lastError = null;
+  var input = null;
+  function ensureInput() {
+    if (input && input.isConnected) { return input; }
+    input = document.createElement("input");
+    input.setAttribute("type", "text");
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("aria-hidden", "true");
+    input.style.position = "fixed";
+    input.style.left = "0px";
+    input.style.top = "0px";
+    input.style.width = "1px";
+    input.style.height = "1px";
+    input.style.opacity = "0";
+    input.style.border = "none";
+    input.style.padding = "0";
+    input.style.margin = "0";
+    (document.body || document.documentElement).appendChild(input);
+    return input;
+  }
+  function forward(payload) {
+    if (!forwardName) { return; }
+    var entry = glaze.api && glaze.api[forwardName];
+    if (typeof entry !== "function") {
+      lastError = "glaze.ime.forward: no api entry " + forwardName;
+      return;
+    }
+    try {
+      Promise.resolve(entry(payload)).catch(function (e) {
+        lastError = (e && e.message) ? e.message : String(e);
+      });
+    } catch (e) {
+      lastError = (e && e.message) ? e.message : String(e);
+    }
+  }
+  function emit(phase, text) {
+    var payload = { phase: phase, text: text, seq: ++seq };
+    listeners.forEach(function (l) {
+      try { l(payload); } catch (e) {}
+    });
+    forward(payload);
+  }
+  // Capture-phase delegation: events from whatever element holds the
+  // composition focus (the surrogate or the app's own control).
+  [["compositionstart", "start"], ["compositionupdate", "update"],
+   ["compositionend", "end"]].forEach(function (pair) {
+    document.addEventListener(pair[0], function (e) {
+      emit(pair[1], e.data === undefined ? "" : String(e.data));
+    }, true);
+  });
+  glaze.ime = {
+    // fn receives {phase: 'start'|'update'|'end', text: string, seq: number}
+    // — text is the composition string on start/update and the committed
+    // text on end. seq increases across the whole session.
+    onComposition: function (fn) {
+      if (typeof fn === "function") { listeners.push(fn); }
+    },
+    // name is the app's generated api entry (glaze.api[name]); each
+    // composition event becomes one typed invoke with that payload. A
+    // rejecting route is recorded in glaze.ime.lastError and never
+    // interrupts the composition.
+    forward: function (name) { forwardName = String(name); },
+    // Move the caret surrogate to (x, y) in viewport coordinates and
+    // focus it, so the engine places the candidate window at the app's
+    // rendered caret. The engine owns key events while composing; give
+    // focus back with glaze.ime.surrogate().blur().
+    moveAnchor: function (x, y) {
+      var el = ensureInput();
+      el.style.left = Math.round(x) + "px";
+      el.style.top = Math.round(y) + "px";
+      el.focus();
+      return el;
+    },
+    // The hidden input element (lazily created, absolutely positioned).
+    surrogate: function () { return ensureInput(); },
+    get lastError () { return lastError; }
+  };
+})();
+JS
+  )

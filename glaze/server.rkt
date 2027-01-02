@@ -500,7 +500,10 @@
                  "  await fetch('/glaze/cancel', {method: 'POST',\n"
                  "    headers: {'Content-Type': 'application/json'},\n"
                  "    body: JSON.stringify({glz: 1, id: id})});\n"
-                 "};\n"))
+                 "};\n"
+                 ;; glaze.ime is shared with the native client (glaze#285):
+                 ;; composition plumbing for host-driven editors.
+                 api-client-ime-js))
 
 ;; The route -> JS-name rules and the per-route client entries live in
 ;; glaze/bridge (shared with the native transport client).
