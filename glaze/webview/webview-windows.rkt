@@ -75,9 +75,11 @@
          screen-area
          focus!
          set-menu!
+         set-window-icon
          closed?
          win:webview?
          win:webview-hwnd
+         win:read-window-icons
          win:live-event-handler-count
          win:live-completion-handler-count
          win:live-options-count
@@ -622,6 +624,30 @@
   (get-ffi-obj "DispatchMessageW" user32 (_fun _pointer -> _intptr) (lambda () #f)))
 (define PostMessageW
   (get-ffi-obj "PostMessageW" user32 (_fun _pointer _uint _uintptr _intptr -> _bool) (lambda () #f)))
+(define PostThreadMessageW
+  (get-ffi-obj "PostThreadMessageW"
+               user32
+               (_fun _uint32 _uint _uintptr _intptr -> _bool)
+               (lambda () #f)))
+;; Wakes the pump on a thread message or on the timeout. The pump is a
+;; Racket thread on the application's OS thread, so it must never block
+;; without a deadline: the Racket code that answers a bridge request can
+;; only run while the pump is not waiting.
+(define MsgWaitForMultipleObjectsEx
+  (get-ffi-obj "MsgWaitForMultipleObjectsEx"
+               user32
+               (_fun _uint _pointer _uint32 _uint _uint -> _uint32)
+               (lambda () #xffffffff)))
+(define QS_ALLINPUT #x04FF)
+(define MWMO_INPUTAVAILABLE #x0002)
+;; Posted to the pump thread when a Racket thread queues a delivery, which
+;; is not a window message, so an idle pump does not sit out its timeout.
+(define WM_GLZ_PUMP_WAKE #x8001)
+(define win:pump-thread-id (box #f))
+(define (wake-native-pump!)
+  (define id (unbox win:pump-thread-id))
+  (when (and id PostThreadMessageW)
+    (PostThreadMessageW id WM_GLZ_PUMP_WAKE 0 0)))
 (define GetModuleHandleW
   (get-ffi-obj "GetModuleHandleW" kernel32 (_fun _pointer -> _pointer) (lambda () #f)))
 (define CoInitialize (get-ffi-obj "CoInitialize" ole32 (_fun _pointer -> _int32) (lambda () #f)))
@@ -955,7 +981,11 @@
                   isolated-profile?
                   theme-dirty?-box
                   [activity #:mutable]
-                  [menu-state #:mutable])
+                  [menu-state #:mutable]
+                  ;; HICONs installed by set-window-icon and owned by us:
+                  ;; a window does not destroy icons it was handed, so
+                  ;; finish-close! DestroyIcons them (glaze#280).
+                  [icon-handles #:mutable])
   #:transparent)
 
 ;; WebView2 locks its user-data folder and keeps the lock briefly after
@@ -1324,21 +1354,25 @@
 
 ;; Queue only message data, not borrowed COM pointers. Resolve the
 ;; interface on the pump thread and discard deliveries after close.
+;; Returns whether anything was delivered, so the pump can tell bridge
+;; activity from idle.
 (define (drain-deliveries! wv)
   (define queue (win:webview-deliver-queue wv))
-  (let loop ()
+  (let loop ([delivered 0])
     (define js (and queue (async-channel-try-get queue)))
-    (when js
-      (define cwv (win:webview-cwv-box wv))
-      (when (and cwv (not (unbox (win:webview-closed?-box wv))))
-        (with-handlers ([exn:fail? (lambda (e) (log "deliver: EXN ~a" (exn-message e)))])
-          (define post (cast (vtfn cwv 32) _fpointer (_fun _pointer _pointer -> _int32)))
-          ;; PostWebMessageAsJson consumes a borrowed input string.
-          ;; Keep it alive for the synchronous COM call, then free it
-          ;; even if the call raises.
-          (define hr (call-with-wstr (native-delivery-json js) (lambda (payload) (post cwv payload))))
-          (trace "deliver: post hr=0x~x" (bitwise-and hr #xffffffff))))
-      (loop))))
+    (if (not js)
+        (> delivered 0)
+        (let ([cwv (win:webview-cwv-box wv)])
+          (when (and cwv (not (unbox (win:webview-closed?-box wv))))
+            (with-handlers ([exn:fail? (lambda (e) (log "deliver: EXN ~a" (exn-message e)))])
+              (define post (cast (vtfn cwv 32) _fpointer (_fun _pointer _pointer -> _int32)))
+              ;; PostWebMessageAsJson consumes a borrowed input string.
+              ;; Keep it alive for the synchronous COM call, then free it
+              ;; even if the call raises.
+              (define hr
+                (call-with-wstr (native-delivery-json js) (lambda (payload) (post cwv payload))))
+              (trace "deliver: post hr=0x~x" (bitwise-and hr #xffffffff))))
+          (loop (add1 delivered))))))
 
 (define (open-webview url
                       #:title [title "Glaze"]
@@ -1381,7 +1415,8 @@
                  (not configured-data-dir)
                  (box #f)
                  #f
-                 #f))
+                 #f
+                 '()))
   (define instance (GetModuleHandleW #f))
 
   ;; controller callback: retain controller, adopt CoreWebView2, Navigate,
@@ -1493,7 +1528,8 @@
                        native-transport
                        (lambda (js)
                          (unless (unbox (win:webview-closed?-box wv))
-                           (async-channel-put (win:webview-deliver-queue wv) js)))))
+                           (async-channel-put (win:webview-deliver-queue wv) js)
+                           (wake-native-pump!)))))
                     (define nav (cast (vtfn cwv 5) _fpointer (_fun _pointer _pointer -> _int32)))
                     (define nav-hr (call-with-wstr initial-url (lambda (p) (nav cwv p))))
                     (trace "Navigate hr=0x~x" (bitwise-and nav-hr #xffffffff))
@@ -1685,13 +1721,27 @@
 
   ;; Spawn a thread for the ongoing message pump. Deliveries ride the same
   ;; loop: PostWebMessageAsJson from the thread that services this window.
+  ;;
+  ;; The loop never sleeps a fixed interval. Idle, it waits for input, so an
+  ;; inbound bridge frame (a window message) wakes it at once; a delivery
+  ;; queued by a Racket thread posts WM_GLZ_PUMP_WAKE for the same reason.
+  ;; For half a second after bridge activity the loop instead sleeps one
+  ;; millisecond per iteration: the dispatcher and the route handler are
+  ;; Racket threads that only run while this thread is not waiting, and a
+  ;; native wait would hold the OS thread and cost one timeout per hop.
   (define (pump-loop)
     (define msg (malloc (ctype-sizeof _MSG) 'atomic))
+    (define last-bridge-activity (box (current-inexact-milliseconds)))
+    (set-box! win:pump-thread-id (GetCurrentThreadId))
+    (define (bridge-active!)
+      (set-box! last-bridge-activity (current-inexact-milliseconds)))
     (let loop ()
       (unless (unbox (win:webview-closed?-box wv))
-        (when (PeekMessageW msg #f 0 0 PM_REMOVE)
-          (TranslateMessage msg)
-          (DispatchMessageW msg))
+        (let drain-messages ()
+          (when (and (not (unbox (win:webview-closed?-box wv))) (PeekMessageW msg #f 0 0 PM_REMOVE))
+            (TranslateMessage msg)
+            (DispatchMessageW msg)
+            (drain-messages)))
         (when (and (unbox (win:webview-close-requested?-box wv))
                    (not (unbox (win:webview-closed?-box wv))))
           (with-handlers ([exn:fail? (lambda (e) ((current-glaze-error-reporter) e "webview:close"))])
@@ -1704,12 +1754,23 @@
         ;; The same discipline as WKWebView: never invoke the blocking
         ;; transport inbox from a COM callback stack.
         (when (and native-transport (not (unbox (win:webview-closed?-box wv))))
-          (for ([raw (in-list (native-transport-take-deferred! native-transport))]
+          (define batch (native-transport-take-deferred! native-transport))
+          (unless (null? batch)
+            (bridge-active!))
+          (for ([raw (in-list batch)]
                 #:break (unbox (win:webview-closed?-box wv)))
             (native-transport-message! native-transport raw)))
-        (drain-deliveries! wv)
-        (sleep 0.01)
-        (loop))))
+        (when (drain-deliveries! wv)
+          (bridge-active!))
+        (unless (unbox (win:webview-closed?-box wv))
+          (define idle-for (- (current-inexact-milliseconds) (unbox last-bridge-activity)))
+          (cond
+            ;; Right after activity: yield without sleeping so the thread
+            ;; hops that answer a frame finish in microseconds.
+            [(< idle-for 5) (sleep 0)]
+            [(< idle-for 500) (sleep 0.001)]
+            [else (MsgWaitForMultipleObjectsEx 0 #f 10 QS_ALLINPUT MWMO_INPUTAVAILABLE)])
+          (loop)))))
   (set-win:webview-thread! wv (thread pump-loop))
   wv)
 
@@ -1737,6 +1798,13 @@
                                      (set! destroyed?
                                            (or (not hwnd) (and DestroyWindow (DestroyWindow hwnd))))))
                      (when destroyed?
+                       ;; The window is gone; the HICONs it displayed were
+                       ;; ours (set-window-icon, glaze#280), and a window
+                       ;; never destroys icons it was handed.
+                       (for ([h (in-list (win:webview-icon-handles wv))])
+                         (when (and h DestroyIcon)
+                           (DestroyIcon h)))
+                       (set-win:webview-icon-handles! wv '())
                        (release-window-activity! wv)))))
    (lambda ()
      (dynamic-wind
@@ -1954,6 +2022,134 @@
 (define (focus! wv)
   (define hwnd (unbox (win:webview-hwnd-box wv)))
   (and hwnd SetForegroundWindow (SetForegroundWindow hwnd)))
+
+;; ---- window icon from a file (glaze#280) ----
+;; A dev run hosts the window inside racket.exe, so the title bar, taskbar
+;; and Alt-Tab carry Racket's icon (packaged exes fix this at build time:
+;; the class loads the exe's own icon group). WM_SETICON after creation
+;; installs the product's icon file on the running window — a window
+;; message, so like set-title! it is safe from any thread.
+(define WM_SETICON #x80)
+(define WM_GETICON #x7F)
+(define ICON_SMALL 0)
+(define ICON_BIG 1)
+(define LR_LOADFROMFILE #x10)
+(define SM_CXICON 11)
+(define SM_CYICON 12)
+(define SendMessageW
+  (get-ffi-obj "SendMessageW" user32 (_fun _pointer _uint _intptr _intptr -> _intptr) (lambda () #f)))
+(define DestroyIcon (get-ffi-obj "DestroyIcon" user32 (_fun _pointer -> _bool) (lambda () #f)))
+
+;; GDI+ (flat C API) decodes PNG/JPEG into an HICON; .ico files go through
+;; LoadImageW at the exact system icon sizes instead.
+(define gdiplus
+  (with-handlers ([exn:fail? (lambda (_) #f)])
+    (ffi-lib "gdiplus")))
+(define-cstruct _GdiplusStartupInput
+                ([GdiplusVersion _uint32] [DebugEventCallback _pointer]
+                                          [SuppressBackgroundThread _bool]
+                                          [SuppressExternalCodecs _bool]))
+(define GdiplusStartup
+  (and
+   gdiplus
+   (get-ffi-obj "GdiplusStartup" gdiplus (_fun _pointer _pointer _pointer -> _int32) (lambda () #f))))
+(define GdipCreateBitmapFromFile
+  (and gdiplus
+       (get-ffi-obj "GdipCreateBitmapFromFile"
+                    gdiplus
+                    (_fun _pointer _pointer -> _int32)
+                    (lambda () #f))))
+(define GdipCreateHICONFromBitmap
+  (and gdiplus
+       (get-ffi-obj "GdipCreateHICONFromBitmap"
+                    gdiplus
+                    (_fun _pointer _pointer -> _int32)
+                    (lambda () #f))))
+(define GdipDisposeImage
+  (and gdiplus (get-ffi-obj "GdipDisposeImage" gdiplus (_fun _pointer -> _int32) (lambda () #f))))
+(define gdiplus-started? (box #f))
+(define (ensure-gdiplus!)
+  (unless (unbox gdiplus-started?)
+    (when GdiplusStartup
+      (define input (make-GdiplusStartupInput 1 #f #f #f))
+      (define token (malloc _uintptr 'atomic))
+      (GdiplusStartup token input #f)
+      (set-box! gdiplus-started? #t))))
+
+(define (icon-metric fallback index)
+  (if GetSystemMetrics
+      (GetSystemMetrics index)
+      fallback))
+
+;; -> (values big-hicon small-hicon); either may be #f.
+(define (load-file-icons path)
+  (define ext
+    (and (path-get-extension path)
+         (string-downcase (bytes->string/latin-1 (path-get-extension path)))))
+  (cond
+    [(and LoadImageW ext (string=? ext ".ico"))
+     (call-with-wstr (path->string path)
+                     (lambda (p)
+                       (values (LoadImageW #f
+                                           p
+                                           IMAGE_ICON
+                                           (icon-metric 32 SM_CXICON)
+                                           (icon-metric 32 SM_CYICON)
+                                           LR_LOADFROMFILE)
+                               (LoadImageW #f
+                                           p
+                                           IMAGE_ICON
+                                           (icon-metric 16 SM_CXSMICON)
+                                           (icon-metric 16 SM_CYSMICON)
+                                           LR_LOADFROMFILE))))]
+    [(and GdipCreateBitmapFromFile GdipCreateHICONFromBitmap GdipDisposeImage)
+     (ensure-gdiplus!)
+     (call-with-wstr (path->string path)
+                     (lambda (p)
+                       (define bitmap-out (malloc _pointer 'atomic))
+                       (define status (GdipCreateBitmapFromFile p bitmap-out))
+                       (define bitmap (and (= status 0) (ptr-ref bitmap-out _pointer)))
+                       (cond
+                         [bitmap
+                          (define hicon-out (malloc _pointer 'atomic))
+                          (define hstatus (GdipCreateHICONFromBitmap bitmap hicon-out))
+                          (define hicon (and (= hstatus 0) (ptr-ref hicon-out _pointer)))
+                          (GdipDisposeImage bitmap)
+                          (values hicon #f)]
+                         [else (values #f #f)])))]
+    [else (values #f #f)]))
+
+;; Install the icon file on the window: WM_SETICON for ICON_BIG and
+;; ICON_SMALL (Windows scales the big image where no small handle exists).
+;; Handles are loaded without LR_SHARED, so they are owned by us, replaced
+;; on a re-set and destroyed on close.
+(define (set-window-icon wv icon-path)
+  (define hwnd (unbox (win:webview-hwnd-box wv)))
+  (cond
+    [(not (and hwnd SendMessageW)) #f]
+    [else
+     (define-values (big small)
+       (load-file-icons (if (string? icon-path)
+                            (string->path icon-path)
+                            icon-path)))
+     (cond
+       [(not big) #f]
+       [else
+        (for ([h (in-list (win:webview-icon-handles wv))])
+          (when (and h DestroyIcon)
+            (DestroyIcon h)))
+        (define use-small (or small big))
+        (set-win:webview-icon-handles! wv (list big use-small))
+        (SendMessageW hwnd WM_SETICON ICON_BIG (cast big _pointer _intptr))
+        (SendMessageW hwnd WM_SETICON ICON_SMALL (cast use-small _pointer _intptr))
+        #t])]))
+
+;; e2e readback: the per-window handles WM_GETICON reports, as integers.
+(define (win:read-window-icons wv)
+  (define hwnd (unbox (win:webview-hwnd-box wv)))
+  (and hwnd
+       SendMessageW
+       (cons (SendMessageW hwnd WM_GETICON ICON_BIG 0) (SendMessageW hwnd WM_GETICON ICON_SMALL 0))))
 
 ;; ---- menu bar ----
 ;; A Win32 HMENU attached with SetMenu; selections arrive as WM_COMMAND with

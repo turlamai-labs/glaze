@@ -84,6 +84,91 @@
 ;; WM_GETICON alone would not do: it returns 0 until a window sets its own
 ;; icon, while the title bar falls back to the class icon, which is what is
 ;; inspected here (GCLP_HICON, GCLP_HICONSM).
+;; A valid 16x16 8-bit RGBA PNG (an opaque square), for the icon checks.
+(define E2E-ICON-PNG
+  (bytes 137
+         80
+         78
+         71
+         13
+         10
+         26
+         10
+         0
+         0
+         0
+         13
+         73
+         72
+         68
+         82
+         0
+         0
+         0
+         16
+         0
+         0
+         0
+         16
+         8
+         6
+         0
+         0
+         0
+         31
+         243
+         255
+         97
+         0
+         0
+         0
+         25
+         73
+         68
+         65
+         84
+         120
+         156
+         99
+         56
+         97
+         35
+         247
+         159
+         18
+         204
+         48
+         106
+         192
+         168
+         1
+         163
+         6
+         12
+         23
+         3
+         0
+         9
+         109
+         33
+         31
+         131
+         199
+         81
+         246
+         0
+         0
+         0
+         0
+         73
+         69
+         78
+         68
+         174
+         66
+         96
+         130))
+
 (define (windows-window-class-has-icon? wv)
   (define GetClassLongPtrW
     (get-ffi-obj "GetClassLongPtrW" (ffi-lib "user32") (_fun _pointer _int -> _intptr)))
@@ -125,13 +210,11 @@
 (call-with-output-file
  (build-path dir "theme.html")
  (lambda (o)
-   (display
-    (string-append
-     "<!doctype html><html><head><title>theme loading</title></head><body>"
-     "<script>const m=matchMedia('(prefers-color-scheme: dark)');"
-     "function report(){document.title=m.matches?'theme dark':'theme light';}"
-     "m.addEventListener('change',report);report();</script></body></html>")
-    o))
+   (display (string-append "<!doctype html><html><head><title>theme loading</title></head><body>"
+                           "<script>const m=matchMedia('(prefers-color-scheme: dark)');"
+                           "function report(){document.title=m.matches?'theme dark':'theme light';}"
+                           "m.addEventListener('change',report);report();</script></body></html>")
+            o))
  #:exists 'replace)
 
 (define capture-bus (make-event-bus))
@@ -144,21 +227,27 @@
 (define close-native-destroyed? #f)
 (define close-state-saved? #f)
 (define state-path (make-temporary-file "glaze-window-state-e2e-~a.json"))
+;; glaze#280: written before the first window opens — open-window
+;; consumes it through the open-time #:icon argument.
+(define icon-png (build-path dir "e2e-icon.png"))
+(call-with-output-file icon-png (lambda (o) (write-bytes E2E-ICON-PNG o)) #:exists 'replace)
 (define wv
   (open-window (format "http://127.0.0.1:~a/" port)
                #:title "glaze e2e"
                #:width 640
                #:height 480
                #:window-state state-path
-               #:on-close (lambda ()
-                            (set! close-count (add1 close-count))
-                            (set! close-atomic? (in-atomic-mode?))
-                            (when (eq? (system-type 'os) 'windows)
-                              (define native-hwnd
-                                (dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd))
-                              (set! close-native-destroyed? (not (native-hwnd (webview-handle wv))))
-                              (set! close-state-saved? (window-state? (read-window-state state-path))))
-                            (set-box! closed? #t))))
+               #:icon icon-png
+               #:on-close
+               (lambda ()
+                 (set! close-count (add1 close-count))
+                 (set! close-atomic? (in-atomic-mode?))
+                 (when (eq? (system-type 'os) 'windows)
+                   (define native-hwnd
+                     (dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd))
+                   (set! close-native-destroyed? (not (native-hwnd (webview-handle wv))))
+                   (set! close-state-saved? (window-state? (read-window-state state-path))))
+                 (set-box! closed? #t))))
 (check! "open: open-window returns webview" (webview? wv))
 (unless (webview? wv)
   (printf "[e2e] backend unavailable on this host — FAIL\n")
@@ -173,6 +262,30 @@
   (check! "window icon: window class carries the executable's icon"
           (windows-window-class-has-icon? wv)))
 
+;; glaze#280: a dev-run window must be able to carry the product's own icon
+;; file instead of the racket executable's. The PNG is a 16x16 opaque square,
+;; small enough to embed and valid for every backend decoder (NSImage,
+;; GdkPixbuf, GDI+). Windows verifies through WM_GETICON readback of the
+;; per-window handles; macOS through the dock icon NSApp reports; Linux
+;; through gtk_window_get_icon.
+(check! "window icon: open-time #:icon installs" (webview? wv))
+(check! "window icon: post-creation setter applies" (webview-set-window-icon! wv icon-png))
+(case (system-type 'os)
+  [(windows)
+   (define read-icons (dynamic-require 'glaze/webview/webview-windows 'win:read-window-icons))
+   (define icons (read-icons (webview-handle wv)))
+   (log (format "window icons via WM_GETICON: ~s" icons))
+   (check!
+    "window icon: WM_GETICON reports the installed handles"
+    (and (cons? icons) (exact-positive-integer? (car icons)) (exact-positive-integer? (cdr icons))))]
+  [(macosx)
+   (check! "window icon: NSApp reports a custom dock icon"
+           ((dynamic-require 'glaze/webview/webview-macos 'mac:dock-icon-set?)))]
+  [(unix)
+   (check! "window icon: gtk_window_get_icon reports an icon"
+           ((dynamic-require 'glaze/webview/webview-linux 'lin:window-icon-set?)
+            (webview-handle wv)))])
+
 ;; Windows menu commands must dispatch only to the installed callback table.
 (when (eq? (system-type 'os) 'windows)
   (define user32 (ffi-lib "user32"))
@@ -185,11 +298,17 @@
   (define (send-menu! id [notification 0])
     (SendMessageW hwnd #x0111 (bitwise-ior id (arithmetic-shift notification 16)) 0))
   (webview-set-menu!
-   wv (list (make-menu "Old" (list (make-menu-item "Action" #:action (lambda () (set! old-count (add1 old-count))))))))
+   wv
+   (list (make-menu "Old"
+                    (list (make-menu-item "Action"
+                                          #:action (lambda () (set! old-count (add1 old-count))))))))
   (send-menu! 1)
   (check! "menu: installed callback dispatches" (= old-count 1))
   (webview-set-menu!
-   wv (list (make-menu "New" (list (make-menu-item "Action" #:action (lambda () (set! new-count (add1 new-count))))))))
+   wv
+   (list (make-menu "New"
+                    (list (make-menu-item "Action"
+                                          #:action (lambda () (set! new-count (add1 new-count))))))))
   (send-menu! 1)
   (check! "menu: replacement dispatches new callback only" (and (= old-count 1) (= new-count 1)))
   (send-menu! 1 1)
@@ -198,8 +317,8 @@
   ;; must survive, rather than dispatching a partially built replacement.
   (define rejected?
     (with-handlers ([exn:fail? (lambda (_) #t)])
-      (webview-set-menu!
-       wv (list (make-menu "Partial" (list (make-menu-item "Action"))) 'invalid-menu))
+      (webview-set-menu! wv
+                         (list (make-menu "Partial" (list (make-menu-item "Action"))) 'invalid-menu))
       #f))
   (check! "menu: invalid replacement rejected" rejected?)
   (send-menu! 1)
@@ -211,26 +330,31 @@
                  #:height 300))
   (if (not (webview? other))
       (check! "menu: second window opens" #f)
-      (dynamic-wind
-       void
-       (lambda ()
-         (define other-count 0)
-         (define other-hwnd
-           ((dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd)
-            (webview-handle other)))
-         (webview-set-menu!
-          other (list (make-menu "Other"
-                                 (list (make-menu-item "Action"
-                                                       #:action (lambda () (set! other-count (add1 other-count))))))))
-         (SendMessageW other-hwnd #x0111 1 0)
-         (check! "menu: second window dispatches its own ID 1" (and (= other-count 1) (= new-count 2)))
-         (send-menu! 1)
-         (check! "menu: first window retains independent ID 1" (and (= other-count 1) (= new-count 3)))
-         (webview-set-menu! other '())
-         (SendMessageW other-hwnd #x0111 1 0)
-         (send-menu! 1)
-         (check! "menu: second window removal leaves first intact" (and (= other-count 1) (= new-count 4))))
-       (lambda () (webview-close other))))
+      (dynamic-wind void
+                    (lambda ()
+                      (define other-count 0)
+                      (define other-hwnd
+                        ((dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd)
+                         (webview-handle other)))
+                      (webview-set-menu!
+                       other
+                       (list (make-menu "Other"
+                                        (list (make-menu-item
+                                               "Action"
+                                               #:action
+                                               (lambda () (set! other-count (add1 other-count))))))))
+                      (SendMessageW other-hwnd #x0111 1 0)
+                      (check! "menu: second window dispatches its own ID 1"
+                              (and (= other-count 1) (= new-count 2)))
+                      (send-menu! 1)
+                      (check! "menu: first window retains independent ID 1"
+                              (and (= other-count 1) (= new-count 3)))
+                      (webview-set-menu! other '())
+                      (SendMessageW other-hwnd #x0111 1 0)
+                      (send-menu! 1)
+                      (check! "menu: second window removal leaves first intact"
+                              (and (= other-count 1) (= new-count 4))))
+                    (lambda () (webview-close other))))
   (define before-removal new-count)
   (webview-set-menu! wv '())
   (send-menu! 1)
@@ -240,33 +364,30 @@
 ;; For local runs set GLAZE_WINDOWS_MENU_SOAK=1 on a quiet desktop.
 ;; IsMenu checks detached native handles directly; GetGuiResources samples
 ;; process-wide USER objects, not private bytes or the WebView2 child heap.
-(when (and (eq? (system-type 'os) 'windows)
-           (equal? (getenv "GLAZE_WINDOWS_MENU_SOAK") "1"))
+(when (and (eq? (system-type 'os) 'windows) (equal? (getenv "GLAZE_WINDOWS_MENU_SOAK") "1"))
   (define user32 (ffi-lib "user32"))
   (define kernel32 (ffi-lib "kernel32"))
   (define GetMenu (get-ffi-obj "GetMenu" user32 (_fun _pointer -> _pointer)))
   (define IsMenu (get-ffi-obj "IsMenu" user32 (_fun _pointer -> _bool)))
-  (define GetCurrentProcess
-    (get-ffi-obj "GetCurrentProcess" kernel32 (_fun -> _pointer)))
-  (define GetGuiResources
-    (get-ffi-obj "GetGuiResources" user32 (_fun _pointer _uint -> _uint)))
+  (define GetCurrentProcess (get-ffi-obj "GetCurrentProcess" kernel32 (_fun -> _pointer)))
+  (define GetGuiResources (get-ffi-obj "GetGuiResources" user32 (_fun _pointer _uint -> _uint)))
   (define hwnd
-    ((dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd)
-     (webview-handle wv)))
+    ((dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd) (webview-handle wv)))
   (define process (GetCurrentProcess))
-  (define (user-objects) (GetGuiResources process 1)) ; GR_USEROBJECTS
+  (define (user-objects)
+    (GetGuiResources process 1)) ; GR_USEROBJECTS
   (define (install-menu! n)
-    (webview-set-menu!
-     wv
-     (list (make-menu (format "Soak ~a" n)
-                      (list (make-menu-item "One")
-                            (make-menu-item "Two")
-                            (make-menu-item "Three"))))))
+    (webview-set-menu! wv
+                       (list (make-menu (format "Soak ~a" n)
+                                        (list (make-menu-item "One")
+                                              (make-menu-item "Two")
+                                              (make-menu-item "Three"))))))
   (dynamic-wind
    void
    (lambda ()
      ;; Warm up native menu machinery before taking the baseline.
-     (for ([i (in-range 10)]) (install-menu! i))
+     (for ([i (in-range 10)])
+       (install-menu! i))
      (define before (user-objects))
      (define peak before)
      (define detached-ok? #t)
@@ -290,19 +411,20 @@
        (when (zero? (modulo i 5))
          (define rejected?
            (with-handlers ([exn:fail? (lambda (_) #t)])
-             (webview-set-menu!
-              wv (list (make-menu "Partial" (list (make-menu-item "Action"))) 'invalid-menu))
+             (webview-set-menu! wv
+                                (list (make-menu "Partial" (list (make-menu-item "Action")))
+                                      'invalid-menu))
              #f))
          (define retained (GetMenu hwnd))
-         (unless (and rejected? retained current
-                      (= (cast retained _pointer _uintptr)
-                         (cast current _pointer _uintptr))
+         (unless (and rejected?
+                      retained
+                      current
+                      (= (cast retained _pointer _uintptr) (cast current _pointer _uintptr))
                       (IsMenu retained))
            (set! rollback-ok? #f))
          (sample!)))
      (define after (user-objects))
-     (log (format "menu soak: USER objects baseline=~a peak=~a final=~a"
-                  before peak after))
+     (log (format "menu soak: USER objects baseline=~a peak=~a final=~a" before peak after))
      (check! "menu soak: 200 detached handles destroyed" detached-ok?)
      (check! "menu soak: 40 failed replacements retain installed handle" rollback-ok?)
      (check! "menu soak: USER object sampling available" (and samples-ok? (positive? after)))
@@ -374,7 +496,9 @@
   (dynamic-wind
    void
    (lambda ()
-     (fprintf sse-out "GET /glaze/events HTTP/1.1\r\nHost: 127.0.0.1:~a\r\nConnection: keep-alive\r\n\r\n" port)
+     (fprintf sse-out
+              "GET /glaze/events HTTP/1.1\r\nHost: 127.0.0.1:~a\r\nConnection: keep-alive\r\n\r\n"
+              port)
      (flush-output sse-out)
      (define status (sync/timeout 10 (read-line-evt sse-in 'any)))
      (check! "capture SSE: stream connected" (and (string? status) (string-contains? status "200")))
@@ -382,7 +506,8 @@
        (sleep 1)
        (define capture (webview-capture! wv))
        (check! "capture SSE: screenshot while stream open" (and capture (file-exists? capture)))
-       (when (and capture (file-exists? capture)) (delete-file capture))
+       (when (and capture (file-exists? capture))
+         (delete-file capture))
        (bus-broadcast! capture-bus 'capture-probe "alive")
        (define received?
          (let loop ([deadline (+ (current-inexact-milliseconds) 10000)])
@@ -424,8 +549,7 @@
 (log (format "appearance: system page media query ~s" original-page-theme))
 (when (eq? (system-type 'os) 'macosx)
   (for ([mode (in-list '(dark light))])
-    (check! (format "appearance: page override ~a accepted" mode)
-            (webview-set-appearance! wv mode))
+    (check! (format "appearance: page override ~a accepted" mode) (webview-set-appearance! wv mode))
     (check! (format "appearance: page media query follows ~a" mode)
             (wait-until (lambda () (equal? (webview-title wv) (format "theme ~a" mode))) 10)))
   (check! "appearance: restore page system request" (webview-set-appearance! wv 'system))
@@ -447,19 +571,16 @@
    (lambda ()
      (check! "appearance: second window initially light"
              (wait-until (lambda () (equal? (webview-title other) "theme light")) 10))
-     (check! "appearance: first window accepts dark"
-             (webview-set-appearance! wv 'dark))
+     (check! "appearance: first window accepts dark" (webview-set-appearance! wv 'dark))
      (check! "appearance: first window becomes dark"
              (wait-until (lambda () (equal? (webview-title wv) "theme dark")) 10))
      (check! "appearance: second window remains light"
              (and (eq? (webview-appearance other) 'light)
                   (equal? (webview-title other) "theme light")))
-     (check! "appearance: second window accepts dark"
-             (webview-set-appearance! other 'dark))
+     (check! "appearance: second window accepts dark" (webview-set-appearance! other 'dark))
      (check! "appearance: second window becomes dark"
              (wait-until (lambda () (equal? (webview-title other) "theme dark")) 10))
-     (check! "appearance: first window accepts light"
-             (webview-set-appearance! wv 'light))
+     (check! "appearance: first window accepts light" (webview-set-appearance! wv 'light))
      (check! "appearance: first window becomes light"
              (wait-until (lambda () (equal? (webview-title wv) "theme light")) 10))
      (check! "appearance: second window remains dark"
@@ -491,7 +612,9 @@
 (cond
   [(eq? (system-type 'os) 'windows)
    (define SendMessageW
-     (get-ffi-obj "SendMessageW" (ffi-lib "user32") (_fun _pointer _uint _uintptr _intptr -> _intptr)))
+     (get-ffi-obj "SendMessageW"
+                  (ffi-lib "user32")
+                  (_fun _pointer _uint _uintptr _intptr -> _intptr)))
    (define hwnd
      ((dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd) (webview-handle wv)))
    ;; Both requests are delivered on a native callback stack. The pump
@@ -529,23 +652,21 @@
 (call-with-output-file
  (build-path dir "raw-keys.html")
  (lambda (o)
-   (display
-    (string-append
-     "<!doctype html><html><head><title>raw-keys</title></head><body>"
-     "<script>var keys=[];"
-     "document.addEventListener('keydown',function(e){"
-     "keys.push(e.code+(e.altKey?'+alt':''));"
-     "document.title='rawkeys:'+keys.join('|');},true);"
-     "</script></body></html>")
-    o))
+   (display (string-append "<!doctype html><html><head><title>raw-keys</title></head><body>"
+                           "<script>var keys=[];"
+                           "document.addEventListener('keydown',function(e){"
+                           "keys.push(e.code+(e.altKey?'+alt':''));"
+                           "document.title='rawkeys:'+keys.join('|');},true);"
+                           "</script></body></html>")
+            o))
  #:exists 'replace)
 (define rk-window
   (open-window (format "http://127.0.0.1:~a/raw-keys.html" port)
-                #:title "glaze e2e raw-keys"
-                #:width 480
-                #:height 360
-                #:raw-keys? #t
-                #:on-close (lambda () (void))))
+               #:title "glaze e2e raw-keys"
+               #:width 480
+               #:height 360
+               #:raw-keys? #t
+               #:on-close (lambda () (void))))
 (check! "raw-keys: window opens with raw-keys enabled" (webview? rk-window))
 (check! "raw-keys: page commits"
         (wait-until (lambda ()
@@ -563,8 +684,7 @@
    ;; blurred (SetFocus, AttachThreadInput, AppActivate and a posted
    ;; WM_SETFOCUS all fail) — so an injected-key leg cannot be made
    ;; meaningful outside a hand-run interactive desktop.
-   (define rk-read-settings
-     (dynamic-require 'glaze/webview/webview-windows 'win:raw-keys-settings))
+   (define rk-read-settings (dynamic-require 'glaze/webview/webview-windows 'win:raw-keys-settings))
    (check! "raw-keys: WebView2 accelerator settings are off"
            (wait-until (lambda () (rk-read-settings rk-handle)) 5))]
   [else
@@ -580,13 +700,11 @@
      (sleep 0.3)
      (rk-inject rk-handle 'f5)
      (check! "raw-keys: F5 reaches the page as keydown"
-             (wait-until (lambda ()
-                           (string-contains? (or (webview-title rk-window) "") "F5"))))
+             (wait-until (lambda () (string-contains? (or (webview-title rk-window) "") "F5"))))
      (define rk-url-before (webview-url rk-window))
      (rk-inject rk-handle 'a #:alt #t)
      (check! "raw-keys: Option+a reaches the page as code=KeyA with altKey"
-             (wait-until (lambda ()
-                           (string-contains? (or (webview-title rk-window) "") "KeyA+alt"))))
+             (wait-until (lambda () (string-contains? (or (webview-title rk-window) "") "KeyA+alt"))))
      (check! "raw-keys: no reload or navigation from accelerator keys"
              (and (equal? (webview-url rk-window) rk-url-before)
                   (string-contains? (or (webview-title rk-window) "") "F5"))))])
@@ -732,15 +850,14 @@
 (define ime-forwarded (box '()))
 (define ime-summary (box #f))
 
-(define-api-routes conf-typed
-                   [(POST "api/typed-echo") (typed-echo [word GString]) (hasheq 'word word)]
-                   [(POST "api/ime")
-                    (ime-typed [phase GString] [text GString] [seq GInt64])
-                    (begin
-                      (set-box! ime-forwarded
-                                (cons (hasheq 'phase phase 'text text 'seq seq)
-                                      (unbox ime-forwarded)))
-                      (hasheq 'ok #t))])
+(define-api-routes
+ conf-typed
+ [(POST "api/typed-echo") (typed-echo [word GString]) (hasheq 'word word)]
+ [(POST "api/ime")
+  (ime-typed [phase GString] [text GString] [seq GInt64])
+  (begin
+    (set-box! ime-forwarded (cons (hasheq 'phase phase 'text text 'seq seq) (unbox ime-forwarded)))
+    (hasheq 'ok #t))])
 
 (define nt-routes
   (append conf-typed
@@ -799,8 +916,7 @@
   (and (eq? (system-type 'os) 'windows)
        (dynamic-require 'glaze/webview/webview-windows 'win:apartment-activity-count)))
 (when windows-completion-count
-  (check! "open: earlier Windows creation handlers retired"
-          (zero? (windows-completion-count))))
+  (check! "open: earlier Windows creation handlers retired" (zero? (windows-completion-count))))
 (define options-before (and windows-options-count (windows-options-count)))
 (define ntw
   (open-webview (native-app-origin)
@@ -917,14 +1033,12 @@
      (call-with-output-file
       (build-path close-dir "index.html")
       (lambda (out)
-        (display
-         (string-append
-          "<!DOCTYPE html><html><head><title>loading</title>"
-          "<script src='/glaze/api.js'></script></head><body>close probe"
-          "<script>glaze.invoke('api/ping').then(function () {"
-          "document.title='close probe ready';"
-          "});</script></body></html>")
-         out)))
+        (display (string-append "<!DOCTYPE html><html><head><title>loading</title>"
+                                "<script src='/glaze/api.js'></script></head><body>close probe"
+                                "<script>glaze.invoke('api/ping').then(function () {"
+                                "document.title='close probe ready';"
+                                "});</script></body></html>")
+                 out)))
      (define routes (list (GET "api/ping" (lambda (_req) (hasheq 'pong #t)))))
      (define (with-probe label body)
        (define transport (start-native-transport #:api routes #:public-dir close-dir))
@@ -948,8 +1062,7 @@
            (lambda ()
              (log (format "linux close probe: closing ~a" label))
              (webview-close window)
-             (check! (format "~a: closed" label)
-                     (wait-until (lambda () (webview-closed? window)) 5))
+             (check! (format "~a: closed" label) (wait-until (lambda () (webview-closed? window)) 5))
              (check! (format "~a: callback exactly once" label) (= (unbox closes) 1))
              (webview-close window)
              (check! (format "~a: repeated close does not notify" label) (= (unbox closes) 1)))))
@@ -961,14 +1074,13 @@
        (check! (format "~a: capture" label) (and shot (file-exists? shot)))
        (when (and shot (file-exists? shot))
          (delete-file shot)))
-     (with-probe
-      "linux main"
-      (lambda (main)
-        (for ([i (in-range 3)])
-          (define label (format "linux popup ~a" i))
-          (with-probe label (lambda (popup) (capture-probe label popup)))
-          (check! "linux main: survives popup close" (not (webview-closed? main))))
-        (capture-probe "linux main after popups" main))))
+     (with-probe "linux main"
+                 (lambda (main)
+                   (for ([i (in-range 3)])
+                     (define label (format "linux popup ~a" i))
+                     (with-probe label (lambda (popup) (capture-probe label popup)))
+                     (check! "linux main: survives popup close" (not (webview-closed? main))))
+                   (capture-probe "linux main after popups" main))))
    (lambda () (delete-directory/files close-dir))))
 
 ;; ---- per-window denial ----
@@ -1026,7 +1138,8 @@
                        #:api pw-routes
                        #:transport 'native
                        #:api-token #f
-                       #:capability (make-capability "pw-full" '(secret:read ping:read window:open report:write))
+                       #:capability
+                       (make-capability "pw-full" '(secret:read ping:read window:open report:write))
                        #:title "per-window"
                        #:on-ready (lambda (_wv _u)
                                     (thread (lambda ()
@@ -1049,22 +1162,21 @@
   (define activity-baseline (windows-apartment-activity-count))
   (define (with-native-window proc)
     (define transport (start-native-transport #:api '() #:public-dir lifecycle-dir))
-    (dynamic-wind
-     void
-     (lambda ()
-       (define w (open-webview (native-app-origin)
-                               #:title "Windows lifecycle"
-                               #:width 400
-                               #:height 300
-                               #:native-transport transport))
-       (dynamic-wind void (lambda () (proc w)) (lambda () (webview-close w))))
-     (lambda () (native-transport-shutdown! transport))))
+    (dynamic-wind void
+                  (lambda ()
+                    (define w
+                      (open-webview (native-app-origin)
+                                    #:title "Windows lifecycle"
+                                    #:width 400
+                                    #:height 300
+                                    #:native-transport transport))
+                    (dynamic-wind void (lambda () (proc w)) (lambda () (webview-close w))))
+                  (lambda () (native-transport-shutdown! transport))))
   (dynamic-wind
    void
    (lambda ()
-     (call-with-output-file
-      (build-path lifecycle-dir "index.html")
-      (lambda (o) (display "<!doctype html><title>Lifecycle ready</title>" o)))
+     (call-with-output-file (build-path lifecycle-dir "index.html")
+                            (lambda (o) (display "<!doctype html><title>Lifecycle ready</title>" o)))
      (for ([cycle (in-range 2)])
        (with-native-window
         (lambda (first)
@@ -1094,7 +1206,8 @@
        (check! "lifecycle: options return to baseline after pair closes"
                (wait-until (lambda () (<= (windows-options-count) options-baseline)) 10))
        (check! "lifecycle: apartment activities return to baseline after pair closes"
-               (wait-until (lambda () (<= (windows-apartment-activity-count) activity-baseline)) 10))))
+               (wait-until (lambda () (<= (windows-apartment-activity-count) activity-baseline))
+                           10))))
    (lambda () (delete-directory/files lifecycle-dir))))
 
 ;; ---- Windows concurrent close: native completion precedes app teardown ----
@@ -1128,7 +1241,8 @@
               (raw-close w)
               (semaphore-post second-done))))
   (check! "concurrent close: second caller entered" (sync/timeout 5 second-entered))
-  (check! "concurrent close: second caller waits for native cleanup" (not (sync/timeout 0.1 second-done)))
+  (check! "concurrent close: second caller waits for native cleanup"
+          (not (sync/timeout 0.1 second-done)))
   (semaphore-post proceed)
   (check! "concurrent close: second caller returns" (sync/timeout 10 second-done))
   (check! "concurrent close: original owner returns" (sync/timeout 10 (thread-dead-evt first)))
@@ -1144,10 +1258,13 @@
   (define raw-open (dynamic-require 'glaze/webview/webview-windows 'open-webview))
   (define raw-close (dynamic-require 'glaze/webview/webview-windows 'close))
   (define inject-abort
-    (dynamic-require '(submod glaze/webview/webview-windows test-support) 'abort-startup-after-request))
+    (dynamic-require '(submod glaze/webview/webview-windows test-support)
+                     'abort-startup-after-request))
   (define callback-counts
-    (dynamic-require '(submod glaze/webview/webview-windows test-support) 'late-startup-callback-counts))
-  (for ([phase (in-list '(environment controller))] [index (in-naturals)])
+    (dynamic-require '(submod glaze/webview/webview-windows test-support)
+                     'late-startup-callback-counts))
+  (for ([phase (in-list '(environment controller))]
+        [index (in-naturals)])
     (define before (callback-counts))
     (define activity-baseline (windows-apartment-activity-count))
     (define options-baseline (windows-options-count))
@@ -1161,29 +1278,29 @@
     (define result-channel (make-channel))
     (define initiator #f)
     (define failure
-      (dynamic-wind
-       void
-       (lambda ()
-         (set! initiator
-               (parameterize ([current-custodian initiating-custodian])
-                 (thread
-                  (lambda ()
-                    (define result
-                      (with-handlers ([exn:fail? exn-message])
-                        (define unexpected
-                          (parameterize ([inject-abort phase])
-                            (raw-open "about:blank"
-                                      #:title "Injected startup abort"
-                                      #:on-close (lambda () (set! close-calls (add1 close-calls))))))
-                        (raw-close unexpected)
-                        #f))
-                    (channel-put result-channel (box result))
-                    ;; Model the transport worker's continued lifetime until
-                    ;; its owning application stops it.
-                    (sync never-evt)))))
-         (define result (sync/timeout 20 result-channel))
-         (and result (unbox result)))
-       (lambda () (custodian-shutdown-all initiating-custodian))))
+      (dynamic-wind void
+                    (lambda ()
+                      (set! initiator
+                            (parameterize ([current-custodian initiating-custodian])
+                              (thread (lambda ()
+                                        (define result
+                                          (with-handlers ([exn:fail? exn-message])
+                                            (define unexpected
+                                              (parameterize ([inject-abort phase])
+                                                (raw-open "about:blank"
+                                                          #:title "Injected startup abort"
+                                                          #:on-close (lambda ()
+                                                                       (set! close-calls
+                                                                             (add1 close-calls))))))
+                                            (raw-close unexpected)
+                                            #f))
+                                        (channel-put result-channel (box result))
+                                        ;; Model the transport worker's continued lifetime until
+                                        ;; its owning application stops it.
+                                        (sync never-evt)))))
+                      (define result (sync/timeout 20 result-channel))
+                      (and result (unbox result)))
+                    (lambda () (custodian-shutdown-all initiating-custodian))))
     (check! (format "startup abort (~a): initiating custodian shut down" phase)
             (custodian-shut-down? initiating-custodian))
     (check! (format "startup abort (~a): initiating worker terminated" phase)
@@ -1196,7 +1313,8 @@
     ;; Environment completion can occur inline during submission or later
     ;; through the message pump. Both must observe the published cancellation.
     (check! (format "startup abort (~a): real cancelled callback observed" phase)
-            (wait-until (lambda () (> (list-ref (callback-counts) index) (list-ref before index))) 30))
+            (wait-until (lambda () (> (list-ref (callback-counts) index) (list-ref before index)))
+                        30))
     (when (eq? phase 'environment)
       (check! "startup abort (environment): no controller completion after cancellation"
               (= (second (callback-counts)) (second before))))
@@ -1207,11 +1325,11 @@
                                (= (windows-handler-count) events-baseline)
                                (<= (windows-apartment-activity-count) activity-baseline)))
                         30))
-    (check! (format "startup abort (~a): no application close callback" phase)
-            (zero? close-calls)))
+    (check! (format "startup abort (~a): no application close callback" phase) (zero? close-calls)))
   ;; A fresh open after both aborted initializations must still work.
   (define recovery (open-webview "about:blank" #:title "Recovered startup"))
-  (check! "startup abort: fresh window opens" (and (webview? recovery) (not (webview-closed? recovery))))
+  (check! "startup abort: fresh window opens"
+          (and (webview? recovery) (not (webview-closed? recovery))))
   (webview-close recovery))
 
 ;; ---- Windows profile appearance: observe the actual page media query ----
@@ -1221,18 +1339,17 @@
   (define explicit-themes-supported? #f)
   (define (with-theme-window proc #:appearance [appearance 'system] #:page [page ""])
     (define transport (start-native-transport #:api '() #:public-dir theme-dir))
-    (dynamic-wind
-     void
-     (lambda ()
-       (define w
-         (open-webview (string-append (native-app-origin) page)
-                       #:title "Windows appearance"
-                       #:appearance appearance
-                       #:width 400
-                       #:height 300
-                       #:native-transport transport))
-       (dynamic-wind void (lambda () (proc w)) (lambda () (webview-close w))))
-     (lambda () (native-transport-shutdown! transport))))
+    (dynamic-wind void
+                  (lambda ()
+                    (define w
+                      (open-webview (string-append (native-app-origin) page)
+                                    #:title "Windows appearance"
+                                    #:appearance appearance
+                                    #:width 400
+                                    #:height 300
+                                    #:native-transport transport))
+                    (dynamic-wind void (lambda () (proc w)) (lambda () (webview-close w))))
+                  (lambda () (native-transport-shutdown! transport))))
   (define (observes-theme? w mode)
     (wait-until (lambda () (equal? (webview-title w) (format "scheme-~a" mode))) 10))
   (dynamic-wind
@@ -1241,11 +1358,12 @@
      (call-with-output-file
       (build-path theme-dir "index.html")
       (lambda (out)
-        (display (string-append "<!doctype html><title>pending</title>"
-                                "<script>const mq=matchMedia('(prefers-color-scheme: dark)');"
-                                "function report(){document.title=mq.matches?'scheme-dark':'scheme-light';}"
-                                "mq.addEventListener('change',report);report();</script>")
-                 out)))
+        (display
+         (string-append "<!doctype html><title>pending</title>"
+                        "<script>const mq=matchMedia('(prefers-color-scheme: dark)');"
+                        "function report(){document.title=mq.matches?'scheme-dark':'scheme-light';}"
+                        "mq.addEventListener('change',report);report();</script>")
+         out)))
      (with-theme-window
       (lambda (a)
         (with-theme-window
@@ -1288,18 +1406,18 @@
      (call-with-output-file
       (build-path theme-dir "startup.html")
       (lambda (out)
-        (display (string-append "<!doctype html><title>pending</title>"
-                                "<script>document.title=matchMedia('(prefers-color-scheme: dark)').matches"
-                                "?'scheme-dark':'scheme-light';</script>")
-                 out)))
+        (display
+         (string-append "<!doctype html><title>pending</title>"
+                        "<script>document.title=matchMedia('(prefers-color-scheme: dark)').matches"
+                        "?'scheme-dark':'scheme-light';</script>")
+         out)))
      (when explicit-themes-supported?
        (for ([mode (in-list '(light dark))])
-         (with-theme-window
-          (lambda (w)
-            (check! (format "theme: startup first document observes ~a" mode)
-                    (observes-theme? w mode)))
-          #:appearance mode
-          #:page "startup.html"))
+         (with-theme-window (lambda (w)
+                              (check! (format "theme: startup first document observes ~a" mode)
+                                      (observes-theme? w mode)))
+                            #:appearance mode
+                            #:page "startup.html"))
        ;; An explicitly configured data directory is treated as shared,
        ;; even if only one window currently uses it. Isolate this test
        ;; from the user's environment and never touch their real profile.
@@ -1332,8 +1450,9 @@
         (lambda ()
           ;; Evergreen can retain files briefly after controller Close.
           ;; Cleanup failure is diagnostic, not proof of a theme failure.
-          (with-handlers ([exn:fail:filesystem?
-                           (lambda (e) (log (format "theme: profile cleanup deferred: ~a" (exn-message e))))])
+          (with-handlers ([exn:fail:filesystem? (lambda (e)
+                                                  (log (format "theme: profile cleanup deferred: ~a"
+                                                               (exn-message e))))])
             (delete-directory/files profile-dir))))))
    (lambda () (delete-directory/files theme-dir))))
 
@@ -1349,16 +1468,15 @@
      (call-with-output-file
       (build-path csp-dir "index.html")
       (lambda (out)
-        (display
-         (string-append
-          "<!DOCTYPE html><html><head><title>CSP test</title></head><body>"
-          "<script>window.inlineExecuted=true;</script>"
-          "<script src='/probe.js'></script></body></html>")
-         out)))
+        (display (string-append "<!DOCTYPE html><html><head><title>CSP test</title></head><body>"
+                                "<script>window.inlineExecuted=true;</script>"
+                                "<script src='/probe.js'></script></body></html>")
+                 out)))
      (call-with-output-file
       (build-path csp-dir "probe.js")
       (lambda (out)
-        (display "document.title=window.inlineExecuted===true?'CSP inline ran':'CSP inline blocked';" out)))
+        (display "document.title=window.inlineExecuted===true?'CSP inline ran':'CSP inline blocked';"
+                 out)))
      (for ([mode (in-list '(none enforced report-only combined))])
        (define enforced? (and (memq mode '(enforced combined)) #t))
        (define report-only? (and (memq mode '(report-only combined)) #t))
@@ -1367,11 +1485,11 @@
        ;; even when an enforced policy is present on the same response.
        (define report-policy "default-src 'none'; script-src 'none'")
        (define transport
-         (start-native-transport
-          #:api '()
-          #:public-dir csp-dir
-          #:content-security-policy (and enforced? policy)
-          #:content-security-policy-report-only (and report-only? report-policy)))
+         (start-native-transport #:api '()
+                                 #:public-dir csp-dir
+                                 #:content-security-policy (and enforced? policy)
+                                 #:content-security-policy-report-only
+                                 (and report-only? report-policy)))
        (dynamic-wind
         void
         (lambda ()
@@ -1381,20 +1499,22 @@
                           #:width 480
                           #:height 320
                           #:native-transport transport))
-          (dynamic-wind
-           void
-           (lambda ()
-             (define observed?
-               (wait-until (lambda ()
-                             (member (webview-title wv) '("CSP inline ran" "CSP inline blocked")))
-                           30))
-             (check! (format "native CSP (~a): external script reports" mode) observed?)
-             (log (format "native CSP (~a): title=~s stats=~s"
-                          mode (webview-title wv) (native-transport-stats transport)))
-             (check! (format "native CSP (~a): inline execution matches policy" mode)
-                     (equal? (webview-title wv)
-                             (if enforced? "CSP inline blocked" "CSP inline ran"))))
-           (lambda () (webview-close wv))))
+          (dynamic-wind void
+                        (lambda ()
+                          (define observed?
+                            (wait-until (lambda ()
+                                          (member (webview-title wv)
+                                                  '("CSP inline ran" "CSP inline blocked")))
+                                        30))
+                          (check! (format "native CSP (~a): external script reports" mode) observed?)
+                          (log (format "native CSP (~a): title=~s stats=~s"
+                                       mode
+                                       (webview-title wv)
+                                       (native-transport-stats transport)))
+                          (check! (format "native CSP (~a): inline execution matches policy" mode)
+                                  (equal? (webview-title wv)
+                                          (if enforced? "CSP inline blocked" "CSP inline ran"))))
+                        (lambda () (webview-close wv))))
         (lambda () (native-transport-shutdown! transport)))))
    (lambda () (delete-directory/files csp-dir))))
 

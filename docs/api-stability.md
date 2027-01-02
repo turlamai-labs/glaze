@@ -101,6 +101,7 @@ charter.
 | `webview-set-size!` | stable | |
 | `webview-set-title!` | stable | |
 | `webview-set-window-state!` | stable | |
+| `webview-set-window-icon!` | stable | Dev-run window icon (glaze#280); #f when the backend cannot load the file. |
 | `webview-supported?` | stable | |
 | `webview-title` | stable | |
 | `webview-url` | stable | |
@@ -282,6 +283,8 @@ platforms degrade to an inert stub, never a startup failure.
 |---|---|---|
 | `build-app` | stable | |
 | `channel-accepts-version?` | stable | |
+| `cli-exe-dest` | expert | where `build-app #:cli` places the shipped CLI |
+| `cli-exe-name` | expert | shipped CLI executable name |
 | `deb-arch-name` | expert | |
 | `deb-control` | expert | |
 | `default-entry-template` | expert | entry-generation customization |

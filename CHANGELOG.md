@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `run-app`, `open-window` and `open-webview` accept `#:icon` (and
+  `webview-set-window-icon!` applies one after creation): a dev run under
+  `racket` now shows the product's own icon file (PNG/JPEG/ICO) in the
+  title bar, taskbar and Alt-Tab instead of the Racket executable's
+  (Windows WM_SETICON, macOS dock icon, GTK window icon). Packaged builds
+  keep their embedded icons (#280).
 - `raco glaze init` now generates a complete release kit: `VERSION`, `info.rkt`
   (version carriers for `check-release-version`), `CHANGELOG.md`, a README
   Install section, `scripts/update-keys.sh`, `scripts/make-update-manifest.sh`
@@ -66,6 +72,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   no unattended session (VM or CI runner) accepts synthetic keyboard
   input, so the settings readback is the verification there
   (glaze#284).
+- `raco glaze build --cli <path>` (`build-app #:cli`): the product's agent CLI
+  ships inside the release. It is built as a second standalone executable named
+  `<name>-cli` and placed beside the app executable — top level of the dist on
+  Windows, `bin/` on Linux plus a `/usr/bin/<name>-cli` wrapper in deb, rpm and
+  AppImage packages, inside the `.app` bundle on macOS — so every installer
+  format and archive carries it. Windows signing covers the CLI executable
+  explicitly; macOS bundle signing signs it with the main executable's
+  entitlements before sealing the bundle. Only the executable moves into the
+  dist, so a CLI entry must not depend on `define-runtime-path` files.
+  `cli-exe-name` and `cli-exe-dest` are the expert-level helpers behind it.
 
 ### Fixed
 
@@ -91,6 +107,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   activity the plain 5 ms yield returns. Measured from the page (200
   sequential requests, WebKitGTK under Xvfb): p50 11 ms → 1–2 ms, p99 13 ms
   → 9–10 ms (glaze#283).
+- Windows: the WebView host loop no longer sleeps a fixed 10 ms per iteration,
+  which cost every native-bridge round trip about 20 ms. Idle, it waits for
+  input, so an inbound frame wakes it at once; while the bridge is active it
+  yields to the Racket threads that answer a frame. Measured from the page
+  (200 sequential requests, WebView2): p50 20.8 ms → about 2 ms (glaze#283).
 - Windows: `#:appearance 'system` now follows the user's "apps use light
   theme" setting for the title bar. It used to request the dark caption
   unconditionally, which produced a dark title bar over a light page (or

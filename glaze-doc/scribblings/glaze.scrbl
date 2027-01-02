@@ -75,6 +75,7 @@ packaged apps can opt into native GLZ1 transport.
           [#:current-version current-version string? "0.0.0"]
           [#:app-id app-id (or/c #f string?) #f]
           [#:window-state window-state (or/c #f #t path-string?) #f]
+          [#:icon icon (or/c #f path-string?) #f]
           [#:transport transport (or/c 'http 'native) 'http]
           [#:on-ready on-ready procedure? (lambda (wv url) (void))])
          (values 'webview procedure?)]{
@@ -87,6 +88,10 @@ When the native window closes, the local server is stopped and the procedure
 returns @racket[(values 'webview shutdown)]. If native WebView startup fails,
 Glaze first stops the local server and then propagates an actionable startup
 error. There is intentionally no browser-fallback option.
+
+@racket[#:icon] points the first window at an image file (PNG, JPEG or ICO)
+for development runs under @exec{racket}, whose windows would otherwise
+carry the Racket executable's icon; see @racket[webview-set-window-icon!].
 
 The bridge is token-protected by default: @racket[#:api-token] defaults to
 @racket[#t], which generates a random capability token and uses a one-time
@@ -1282,6 +1287,16 @@ WebKitGTK packages; macOS explains that WKWebView is part of the OS.
 @defproc[(webview-set-fullscreen! [wv webview?] [on? boolean?]) void?]{}
 @defproc[(webview-focus! [wv webview?]) void?]{}
 @defproc[(webview-set-menu! [wv webview?] [menus list?]) void?]{}
+
+@defproc[(webview-set-window-icon! [wv webview?] [icon-path path-string?]) boolean?]{
+Installs an image file (PNG, JPEG or ICO) as the window's icon while the
+process runs under @exec{racket} in development, covering the title bar,
+taskbar and Alt-Tab surfaces that would otherwise show the Racket
+executable's own icon. @racket[run-app], @racket[open-window] and
+@racket[open-webview] accept the same input up front through
+@racket[#:icon]. Returns @racket[#f] when the backend cannot decode the
+file; packaged builds keep the icon embedded at build time.
+}
 @defproc[(webview-closed? [wv webview?]) boolean?]{}
 @defproc[(all-webviews) (listof webview?)]{}
 @defproc[(close-all-webviews!) void?]{}
@@ -1581,12 +1596,22 @@ bundle at build time.
           [#:no-hardened-runtime? no-hardened-runtime? boolean? #f]
           [#:timestamp-url timestamp-url (or/c #f string?) #f]
           [#:notarize-profile notarize-profile (or/c #f string?) #f]
-          [#:url-schemes url-schemes list? '()])
+          [#:url-schemes url-schemes list? '()]
+          [#:cli cli (or/c #f string? path?) #f])
          path?]{
 Builds and distributes the application with @exec{raco exe} and
 @exec{raco distribute}. Windows GUI builds use @exec{raco exe --gui}, so they
 may not have a visible console; this is why native WebView startup failures
 also attempt an OS-level error dialog.
+
+@scheme{#:cli} names an agent CLI entry module. It is built as a second
+standalone executable named @tt{<name>-cli} and placed beside the app
+executable: at the top of the dist on Windows, under @filepath{bin/} on Linux
+(with a @filepath{/usr/bin/<name>-cli} wrapper in deb, rpm and AppImage
+packages), and inside the @tt{.app} bundle on macOS so the dmg and the bundle
+signature cover it. Windows signing signs it explicitly. The CLI entry must
+not depend on @scheme{define-runtime-path} files: only the executable is
+moved into the dist.
 
 Installer-toolchain absence may degrade an installer request to an archive
 with a loud warning. That packaging fallback is unrelated to runtime startup:
