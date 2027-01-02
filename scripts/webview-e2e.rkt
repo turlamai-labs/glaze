@@ -513,6 +513,85 @@
   (check! "appearance: closed window retains request" (eq? (webview-appearance wv) before)))
 (check! "close: window state persisted" (window-state? (read-window-state state-path)))
 
+;; ---- raw-keys: per-window accelerator suppression (glaze#284) ----
+;; A raw-keys window turns the browser accelerator surface off. On macOS
+;; and WebKitGTK injected keys prove the full keydown path (CGEvent
+;; pid-directed there, XTest here — the Linux leg needs GDK's X11
+;; backend, so the acceptance host that also runs a Wayland compositor
+;; runs the battery with GDK_BACKEND=x11); on WebView2 the settings
+;; readback proves the same surface is off — no unattended session (VM
+;; or CI runner) accepts synthetic keyboard input (real focus never
+;; lands; Chromium drops keys to a window it thinks is blurred), so
+;; an injected-key leg cannot be made meaningful there. On macOS this
+;; also proves Option stays a modifier: Option+a arrives as code=KeyA
+;; with altKey=true. Runs after the main window closes (clean focus)
+;; while the HTTP server and its public dir are still up.
+(call-with-output-file
+ (build-path dir "raw-keys.html")
+ (lambda (o)
+   (display
+    (string-append
+     "<!doctype html><html><head><title>raw-keys</title></head><body>"
+     "<script>var keys=[];"
+     "document.addEventListener('keydown',function(e){"
+     "keys.push(e.code+(e.altKey?'+alt':''));"
+     "document.title='rawkeys:'+keys.join('|');},true);"
+     "</script></body></html>")
+    o))
+ #:exists 'replace)
+(define rk-window
+  (open-window (format "http://127.0.0.1:~a/raw-keys.html" port)
+                #:title "glaze e2e raw-keys"
+                #:width 480
+                #:height 360
+                #:raw-keys? #t
+                #:on-close (lambda () (void))))
+(check! "raw-keys: window opens with raw-keys enabled" (webview? rk-window))
+(check! "raw-keys: page commits"
+        (wait-until (lambda ()
+                      (and (webview-title rk-window)
+                           (string-contains? (webview-title rk-window) "raw-keys")))))
+(define rk-handle (webview-handle rk-window))
+(cond
+  [(eq? (system-type 'os) 'windows)
+   ;; WebView2: the six Settings4 properties must read back false —
+   ;; devtools, default context menus, built-in error page, browser
+   ;; accelerator keys, password autosave, general autofill. That
+   ;; readback is the whole Windows verification: no unattended session
+   ;; (VM or CI runner) accepts synthetic keyboard input — real focus
+   ;; never lands and Chromium drops keys to a window it thinks is
+   ;; blurred (SetFocus, AttachThreadInput, AppActivate and a posted
+   ;; WM_SETFOCUS all fail) — so an injected-key leg cannot be made
+   ;; meaningful outside a hand-run interactive desktop.
+   (define rk-read-settings
+     (dynamic-require 'glaze/webview/webview-windows 'win:raw-keys-settings))
+   (check! "raw-keys: WebView2 accelerator settings are off"
+           (wait-until (lambda () (rk-read-settings rk-handle)) 5))]
+  [else
+   ;; macOS / WebKitGTK: bare WebViews have no browser accelerators; the
+   ;; platform-native injection proves keys reach the page unmodified.
+   (define rk-inject
+     (case (system-type 'os)
+       [(macosx) (dynamic-require 'glaze/webview/webview-macos 'mac:inject-key)]
+       [(unix) (dynamic-require 'glaze/webview/webview-linux 'lin:inject-key)]
+       [else #f]))
+   (when rk-inject
+     (webview-focus! rk-window)
+     (sleep 0.3)
+     (rk-inject rk-handle 'f5)
+     (check! "raw-keys: F5 reaches the page as keydown"
+             (wait-until (lambda ()
+                           (string-contains? (or (webview-title rk-window) "") "F5"))))
+     (define rk-url-before (webview-url rk-window))
+     (rk-inject rk-handle 'a #:alt #t)
+     (check! "raw-keys: Option+a reaches the page as code=KeyA with altKey"
+             (wait-until (lambda ()
+                           (string-contains? (or (webview-title rk-window) "") "KeyA+alt"))))
+     (check! "raw-keys: no reload or navigation from accelerator keys"
+             (and (equal? (webview-url rk-window) rk-url-before)
+                  (string-contains? (or (webview-title rk-window) "") "F5"))))])
+(webview-close rk-window)
+
 (stop)
 (delete-directory/files dir)
 (when (file-exists? state-path)
